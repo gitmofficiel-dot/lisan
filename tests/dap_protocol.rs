@@ -405,3 +405,35 @@ fn framed_disconnect_exits_cleanly_while_stdin_remains_open() {
         thread::sleep(Duration::from_millis(10));
     }
 }
+
+#[test]
+fn framed_reflection_handles_control_characters_and_surrogate_pairs() {
+    let mut c = Client::new();
+    let p = c.source(
+        "main.lsn",
+        "دع نص_تحكم = تحليل_json(\"\\\"أ\\\\u0001\\\\u0007\\\\t\\\\u001f\\\"\")\nدع باقي = 1\n",
+    );
+    c.launch(&p, true);
+    c.request("configurationDone", "{}");
+    c.event("stopped");
+    c.request("next", "{}");
+    c.event("stopped");
+
+    let vars_resp = c.request("variables", "{\"variablesReference\":1}");
+    assert_eq!(field(&vars_resp, "success"), Value::Bool(true));
+    let vars = list(field(&field(&vars_resp, "body"), "variables"));
+    assert!(vars.iter().any(|v| {
+        field(v, "name") == Value::Text("نص_تحكم".into())
+            && field(v, "value") == Value::Text("أ\u{0001}\u{0007}\t\u{001f}".into())
+    }));
+
+    let eval_resp = c.request(
+        "evaluate",
+        "{\"expression\":\"\\\"\\uD83D\\uDE00\\\"\"}",
+    );
+    assert_eq!(field(&eval_resp, "success"), Value::Bool(true));
+    assert_eq!(
+        field(&field(&eval_resp, "body"), "result"),
+        Value::Text("😀".into())
+    );
+}

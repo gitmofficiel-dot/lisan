@@ -70,6 +70,14 @@ impl<'a> JsonParser<'a> {
         Ok(value)
     }
 
+    fn parse_hex_u16(&mut self) -> Result<u16, String> {
+        let mut hex = String::with_capacity(4);
+        for _ in 0..4 {
+            hex.push(self.chars.next().ok_or("رمز Unicode في JSON غير مكتمل")?);
+        }
+        u16::from_str_radix(&hex, 16).map_err(|_| "رمز Unicode في JSON غير صحيح".to_string())
+    }
+
     fn parse_string(&mut self) -> Result<String, String> {
         if self.chars.next() != Some('"') {
             return Err("خطأ في تحليل JSON: متوقع علامة اقتباس بداية النص".into());
@@ -90,14 +98,22 @@ impl<'a> JsonParser<'a> {
                         'r' => s.push('\r'),
                         't' => s.push('\t'),
                         'u' => {
-                            let mut hex = String::with_capacity(4);
-                            for _ in 0..4 {
-                                hex.push(self.chars.next().ok_or("رمز Unicode في JSON غير مكتمل")?);
+                            let code = self.parse_hex_u16()?;
+                            if (0xD800..=0xDBFF).contains(&code) {
+                                if self.chars.next() != Some('\\') || self.chars.next() != Some('u') {
+                                    return Err("رمز Unicode في JSON غير صالح: زوج بديل غير مكتمل".into());
+                                }
+                                let low = self.parse_hex_u16()?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return Err("رمز Unicode في JSON غير صالح: بديل منخفض غير صحيح".into());
+                                }
+                                let combined = 0x10000 + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                                let ch = char::from_u32(combined).ok_or("رمز Unicode في JSON غير صالح")?;
+                                s.push(ch);
+                            } else {
+                                let ch = char::from_u32(code as u32).ok_or("رمز Unicode في JSON غير صالح")?;
+                                s.push(ch);
                             }
-                            let code = u32::from_str_radix(&hex, 16)
-                                .map_err(|_| "رمز Unicode في JSON غير صحيح")?;
-                            let ch = char::from_u32(code).ok_or("رمز Unicode في JSON غير صالح")?;
-                            s.push(ch);
                         }
                         other => return Err(format!("رمز هروب غير معروف '\\{}' في JSON", other)),
                     }
@@ -181,6 +197,44 @@ impl<'a> JsonParser<'a> {
     }
 }
 
+fn write_json_string(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+}
+
+fn serialize_object<'a, I>(pairs: I, out: &mut String) -> Result<(), String>
+where
+    I: Iterator<Item = &'a (String, Value)>,
+{
+    out.push('{');
+    for (i, (key, val)) in pairs.enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        write_json_string(key, out);
+        out.push_str(": ");
+        serialize_value(val, out)?;
+    }
+    out.push('}');
+    Ok(())
+}
+
 fn serialize_value(value: &Value, out: &mut String) -> Result<(), String> {
     match value {
         Value::Null => out.push_str("null"),
@@ -196,22 +250,7 @@ fn serialize_value(value: &Value, out: &mut String) -> Result<(), String> {
                 out.push_str(&format!("{}", n));
             }
         }
-        Value::Text(s) => {
-            out.push('"');
-            for c in s.chars() {
-                match c {
-                    '"' => out.push_str("\\\""),
-                    '\\' => out.push_str("\\\\"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    '\x08' => out.push_str("\\b"),
-                    '\x0c' => out.push_str("\\f"),
-                    other => out.push(other),
-                }
-            }
-            out.push('"');
-        }
+        Value::Text(s) => write_json_string(s, out),
         Value::List(items) => {
             out.push('[');
             let borrowed = items.borrow();
@@ -245,44 +284,12 @@ fn serialize_value(value: &Value, out: &mut String) -> Result<(), String> {
             out.push(']');
         }
         Value::Map(pairs) => {
-            out.push('{');
             let borrowed = pairs.borrow();
-            for (i, (key, val)) in borrowed.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                out.push('"');
-                for c in key.chars() {
-                    match c {
-                        '"' => out.push_str("\\\""),
-                        '\\' => out.push_str("\\\\"),
-                        other => out.push(other),
-                    }
-                }
-                out.push_str("\": ");
-                serialize_value(val, out)?;
-            }
-            out.push('}');
+            serialize_object(borrowed.iter(), out)?;
         }
         Value::Instance { fields, .. } => {
-            out.push('{');
             let borrowed = fields.borrow();
-            for (i, (key, val)) in borrowed.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                out.push('"');
-                for c in key.chars() {
-                    match c {
-                        '"' => out.push_str("\\\""),
-                        '\\' => out.push_str("\\\\"),
-                        other => out.push(other),
-                    }
-                }
-                out.push_str("\": ");
-                serialize_value(val, out)?;
-            }
-            out.push('}');
+            serialize_object(borrowed.iter(), out)?;
         }
         Value::Lambda { .. } => {
             return Err("لا يمكن تحويل دالة مجهولة إلى JSON".into());
@@ -314,5 +321,125 @@ mod tests {
         let serialized = to_json_string(&parsed).unwrap();
         let reparsed = parse_json(&serialized).unwrap();
         assert_eq!(parsed, reparsed);
+    }
+
+    #[test]
+    fn test_json_escapes_all_32_control_chars_in_values_and_keys() {
+        let all_controls: String = (0u8..=31u8).map(|b| b as char).collect();
+
+        // Value::Text
+        let val = Value::Text(all_controls.clone());
+        let json_val = to_json_string(&val).unwrap();
+        assert!(json_val.chars().all(|c| (c as u32) >= 0x20));
+        assert_eq!(parse_json(&json_val).unwrap(), val);
+
+        // Individual control chars in Value::Text, Value::Map keys, and Value::Instance keys
+        for code in 0u8..=31u8 {
+            let ch = code as char;
+            let key = format!("مفتاح_{}_{}", code, ch);
+            let txt = format!("قيمة_{}_{}", code, ch);
+
+            let map_val = Value::map(vec![(key.clone(), Value::Text(txt.clone()))]);
+            let map_json = to_json_string(&map_val).unwrap();
+            assert!(
+                map_json.chars().all(|c| (c as u32) >= 0x20),
+                "raw control char {:#04x} leaked in Map JSON: {}",
+                code,
+                map_json
+            );
+            assert_eq!(parse_json(&map_json).unwrap(), map_val);
+
+            let inst_val = Value::Instance {
+                class_name: "كائن".into(),
+                fields: std::rc::Rc::new(std::cell::RefCell::new(vec![(
+                    key.clone(),
+                    Value::Text(txt.clone()),
+                )])),
+            };
+            let inst_json = to_json_string(&inst_val).unwrap();
+            assert!(
+                inst_json.chars().all(|c| (c as u32) >= 0x20),
+                "raw control char {:#04x} leaked in Instance JSON: {}",
+                code,
+                inst_json
+            );
+            assert_eq!(parse_json(&inst_json).unwrap(), map_val);
+        }
+
+        // Combined all-32-control-char key in Map and Instance
+        let map_all = Value::map(vec![(all_controls.clone(), Value::Text(all_controls.clone()))]);
+        let map_all_json = to_json_string(&map_all).unwrap();
+        assert!(map_all_json.chars().all(|c| (c as u32) >= 0x20));
+        assert_eq!(parse_json(&map_all_json).unwrap(), map_all);
+
+        let inst_all = Value::Instance {
+            class_name: "تجربة".into(),
+            fields: std::rc::Rc::new(std::cell::RefCell::new(vec![(
+                all_controls.clone(),
+                Value::Text(all_controls),
+            )])),
+        };
+        let inst_all_json = to_json_string(&inst_all).unwrap();
+        assert!(inst_all_json.chars().all(|c| (c as u32) >= 0x20));
+        assert_eq!(parse_json(&inst_all_json).unwrap(), map_all);
+    }
+
+    #[test]
+    fn test_json_decodes_valid_utf16_surrogate_pairs() {
+        assert_eq!(parse_json(r#""\uD83D\uDE00""#).unwrap(), Value::Text("😀".into()));
+        assert_eq!(parse_json(r#""\ud834\udd1e""#).unwrap(), Value::Text("𝄞".into()));
+        assert_eq!(
+            parse_json(r#""\uD800\uDC00-\uDBFF\uDFFF""#).unwrap(),
+            Value::Text("\u{10000}-\u{10FFFF}".into())
+        );
+        assert_eq!(
+            parse_json(r#""مرحبا \uD83C\uDDF8\uD83C\uDDE6!""#).unwrap(),
+            Value::Text("مرحبا 🇸🇦!".into())
+        );
+        assert_eq!(
+            parse_json(r#"{"\uD83D\uDE80": "\uD83C\uDF1F"}"#).unwrap(),
+            Value::map(vec![("🚀".into(), Value::Text("🌟".into()))])
+        );
+    }
+
+    #[test]
+    fn test_json_rejects_malformed_utf16_surrogate_pairs() {
+        let invalid_cases = [
+            r#""\uD83D""#,         // lone high surrogate at end of string
+            r#""\uD83Dabc""#,      // high surrogate followed by plain characters
+            r#""\uD83D\n""#,       // high surrogate followed by non-\u escape
+            r#""\uD83D\u12""#,     // high surrogate followed by truncated \u escape
+            r#""\uD83D\uZZZZ""#,   // high surrogate followed by invalid hex
+            r#""\uD83D\u0041""#,   // high surrogate followed by BMP code unit
+            r#""\uD83D\uD83D""#,   // two high surrogates
+            r#""\uDE00""#,         // lone low surrogate
+            r#""\uDC00\uD800""#,   // reversed surrogate pair
+        ];
+        for case in invalid_cases {
+            assert!(
+                parse_json(case).is_err(),
+                "expected error for malformed surrogate input: {}",
+                case
+            );
+        }
+    }
+
+    #[test]
+    fn test_json_preserves_arabic_extensions() {
+        let raw = r#"{"نشط": صحيح، "معطل": خطأ}"#;
+        // Standard JSON commas with Arabic boolean/null literals
+        let arabic_json = r#"{"متاح": صحيح, "محذوف": خطأ, "قيمة": لاشيء, "ملاحظة": "\uD83D\uDC4D\tتم"}"#;
+        let parsed = parse_json(arabic_json).unwrap();
+        let expected = Value::map(vec![
+            ("متاح".into(), Value::Bool(true)),
+            ("محذوف".into(), Value::Bool(false)),
+            ("قيمة".into(), Value::Null),
+            ("ملاحظة".into(), Value::Text("👍\tتم".into())),
+        ]);
+        assert_eq!(parsed, expected);
+
+        let serialized = to_json_string(&parsed).unwrap();
+        assert_eq!(parse_json(&serialized).unwrap(), expected);
+        assert!(parse_json(raw).is_err());
     }
 }

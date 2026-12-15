@@ -24,6 +24,7 @@ pub struct DapServer {
     active_breakpoints: HashSet<usize>,
     interpreter: Interpreter,
     stop_on_entry: bool,
+    no_debug: bool,
     started: bool,
     terminated: bool,
     disconnected: bool,
@@ -63,6 +64,7 @@ impl DapServer {
             active_breakpoints: HashSet::new(),
             interpreter: Interpreter::with_limits(Limits::full()),
             stop_on_entry: false,
+            no_debug: false,
             started: false,
             terminated: false,
             disconnected: false,
@@ -209,9 +211,13 @@ impl DapServer {
             }
         };
 
-        self.stop_on_entry = arguments
-            .and_then(|a| get_bool(a, "stopOnEntry"))
+        self.no_debug = arguments
+            .and_then(|a| get_bool(a, "noDebug"))
             .unwrap_or(false);
+        self.stop_on_entry = !self.no_debug
+            && arguments
+                .and_then(|a| get_bool(a, "stopOnEntry"))
+                .unwrap_or(false);
 
         let mut changed_bps = Vec::new();
         if let Err(err) = self.load_program(&program, &mut changed_bps) {
@@ -446,7 +452,7 @@ impl DapServer {
             return out;
         }
 
-        if self.stop_on_entry {
+        if self.stop_on_entry && !self.no_debug {
             let (l, c) = stmt_span(&self.statements[self.current_index]);
             self.last_line = l;
             self.last_column = c;
@@ -748,7 +754,7 @@ impl DapServer {
         let mut out = vec![self.make_response(request_seq, "restart", true, None, None)];
         self.emit_breakpoint_changed_events(&changed_bps, &mut out);
         self.started = true;
-        if self.stop_on_entry && !self.statements.is_empty() {
+        if self.stop_on_entry && !self.no_debug && !self.statements.is_empty() {
             let (l, c) = stmt_span(&self.statements[0]);
             self.last_line = l;
             self.last_column = c;
@@ -778,7 +784,7 @@ impl DapServer {
             self.last_line = line;
             self.last_column = col;
 
-            if !skip_first_breakpoint && self.has_breakpoint_at(line) {
+            if !self.no_debug && !skip_first_breakpoint && self.has_breakpoint_at(line) {
                 out.push(self.make_stopped_event("breakpoint", None));
                 return;
             }

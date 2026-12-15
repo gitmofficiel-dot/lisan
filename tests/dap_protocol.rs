@@ -437,3 +437,52 @@ fn framed_reflection_handles_control_characters_and_surrogate_pairs() {
         Value::Text("😀".into())
     );
 }
+
+#[test]
+fn framed_no_debug_ignores_breakpoints_and_stop_on_entry() {
+    let mut c = Client::new();
+    let p = c.source(
+        "run.lsn",
+        "دع س = 10\nدع ص = 20\nاطبع(س + ص)\n",
+    );
+    assert_eq!(
+        field(&c.request("initialize", "{}"), "success"),
+        Value::Bool(true)
+    );
+    let args = format!(
+        "{{\"program\":{},\"stopOnEntry\":true,\"noDebug\":true}}",
+        text(&p)
+    );
+    assert_eq!(
+        field(&c.request("launch", &args), "success"),
+        Value::Bool(true)
+    );
+    c.breakpoints(&p, &[1, 2, 3]);
+    assert_eq!(
+        field(&c.request("configurationDone", "{}"), "success"),
+        Value::Bool(true)
+    );
+
+    let deadline = Instant::now() + TIMEOUT;
+    let mut saw_output = false;
+    let mut saw_terminated = false;
+    while !saw_terminated {
+        let msg = c.recv(deadline);
+        assert_eq!(field(&msg, "type"), Value::Text("event".into()));
+        let event = field(&msg, "event");
+        assert_ne!(
+            event,
+            Value::Text("stopped".into()),
+            "noDebug session must not stop on entry or breakpoints"
+        );
+        if event == Value::Text("output".into()) {
+            let body = field(&msg, "body");
+            if field(&body, "output") == Value::Text("30\n".into()) {
+                saw_output = true;
+            }
+        } else if event == Value::Text("terminated".into()) {
+            saw_terminated = true;
+        }
+    }
+    assert!(saw_output, "expected program output in noDebug mode");
+}

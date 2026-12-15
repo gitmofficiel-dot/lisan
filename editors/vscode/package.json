@@ -9,6 +9,7 @@
   "activationEvents": [
     "onLanguage:lisan",
     "onDebugInitialConfigurations",
+    "onDebugDynamicConfigurations:lisan",
     "onDebugResolve:lisan",
     "onCommand:lisan.newProject",
     "onCommand:lisan.openStudio"

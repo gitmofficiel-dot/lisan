@@ -812,7 +812,8 @@ async function activate(context) {
   );
 
   const hasShown = context.globalState.get('lisanStudio.welcomeShown', false);
-  if (!hasShown || (!vscode.workspace.workspaceFolders && vscode.window.visibleTextEditors.length === 0)) {
+  const hasOpenEditor = Boolean(vscode.window.activeTextEditor) || vscode.window.visibleTextEditors.length > 0;
+  if (!hasOpenEditor && (!hasShown || !vscode.workspace.workspaceFolders)) {
     context.globalState.update('lisanStudio.welcomeShown', true);
     openWelcomePanel(context, accountManager);
   }

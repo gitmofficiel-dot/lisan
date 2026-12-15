@@ -1203,27 +1203,74 @@ function activate(context) {
     );
 
     // 5) مصحح الأخطاء (DAP): تسجيل المصنع ومزوّد الإعدادات
+    const isLisanDoc = (doc) => Boolean(
+        doc && (doc.languageId === 'lisan' || doc.fileName.endsWith('.lsn') || doc.fileName.endsWith('.lisan'))
+    );
+    const findLisanEditor = () => {
+        const active = vscode.window.activeTextEditor;
+        if (active && isLisanDoc(active.document)) {
+            return active;
+        }
+        return (vscode.window.visibleTextEditors || []).find((ed) => isLisanDoc(ed.document)) || null;
+    };
+
     context.subscriptions.push(
         vscode.debug.registerDebugAdapterDescriptorFactory('lisan', {
-            createDebugAdapterDescriptor() {
-                return new vscode.DebugAdapterExecutable(getLisanPath(), ['--dap']);
+            createDebugAdapterDescriptor(session) {
+                const cfg = (session && session.configuration) || {};
+                let cwd;
+                if (typeof cfg.cwd === 'string' && cfg.cwd && fs.existsSync(cfg.cwd)) {
+                    cwd = cfg.cwd;
+                } else if (typeof cfg.program === 'string' && cfg.program && !cfg.program.includes('${')) {
+                    const dir = path.dirname(cfg.program);
+                    if (fs.existsSync(dir)) {
+                        cwd = dir;
+                    }
+                }
+                const options = cwd ? { cwd } : undefined;
+                return new vscode.DebugAdapterExecutable(getLisanPath(), ['--dap'], options);
             }
         }),
         vscode.debug.registerDebugConfigurationProvider('lisan', {
-            resolveDebugConfiguration(_folder, config) {
+            provideDebugConfigurations() {
+                return [
+                    {
+                        type: 'lisan',
+                        request: 'launch',
+                        name: 'تصحيح ملف لسان الحالي',
+                        program: '${file}',
+                        stopOnEntry: false
+                    }
+                ];
+            },
+            async resolveDebugConfiguration(folder, config) {
+                const editor = findLisanEditor();
                 if (!config.type && !config.request && !config.name) {
-                    const editor = vscode.window.activeTextEditor;
-                    if (editor && editor.document.languageId === 'lisan') {
+                    if (editor) {
                         config.type = 'lisan';
                         config.name = 'تصحيح ملف لسان الحالي';
                         config.request = 'launch';
-                        config.program = '${file}';
+                        config.program = editor.document.uri.fsPath;
+                        config.cwd = folder ? folder.uri.fsPath : path.dirname(editor.document.uri.fsPath);
                         config.stopOnEntry = false;
                     }
+                }
+                if (!config.program && editor) {
+                    config.program = editor.document.uri.fsPath;
                 }
                 if (!config.program) {
                     vscode.window.showErrorMessage('لم يُحدَّد ملف لسان (.lsn) لتصحيحه.');
                     return undefined;
+                }
+                if (editor && editor.document.isUntitled && (config.program === '${file}' || config.program === editor.document.uri.fsPath)) {
+                    vscode.window.showErrorMessage('يرجى حفظ ملف لسان (.lsn) أولاً قبل بدء التشغيل أو التصحيح.');
+                    return undefined;
+                }
+                if (editor && editor.document.isDirty && !editor.document.isUntitled) {
+                    await editor.document.save();
+                }
+                if (!config.cwd && folder) {
+                    config.cwd = folder.uri.fsPath;
                 }
                 return config;
             }

@@ -358,7 +358,15 @@ impl Interpreter {
             self.current_span = Some((*line, *col));
             stmt = inner;
         }
-        let res = self.execute_unspanned(stmt);
+        // مسار سريع للتعليمات المتكررة في الاستدعاء العودي لتجنب تخصيص إطار مكدس كبير
+        let res = match stmt {
+            Stmt::Return(expr) => match expr {
+                Some(expr) => self.eval(expr).map(Flow::Return),
+                None => Ok(Flow::Return(Value::Null)),
+            },
+            Stmt::Expr(expr) => self.eval(expr).map(|_| Flow::Next),
+            _ => self.execute_unspanned(stmt),
+        };
         if res.is_ok() {
             if let Some(prev) = prev_span {
                 self.current_span = prev;
@@ -367,6 +375,7 @@ impl Interpreter {
         res
     }
 
+    #[inline(never)]
     fn execute_unspanned(&mut self, stmt: &Stmt) -> Result<Flow, String> {
         match stmt {
             Stmt::Import(name) => {
@@ -833,7 +842,11 @@ impl Interpreter {
             self.current_span = Some((*line, *col));
             expr = inner;
         }
-        let res = self.eval_unspanned(expr);
+        // مسار سريع لاستدعاء الدوال لتجنب تخصيص إطار eval_unspanned الضخم في كل مستوى عودي
+        let res = match expr {
+            Expr::Call(name, args) => self.call(name, args),
+            _ => self.eval_unspanned(expr),
+        };
         if res.is_ok() {
             if let Some(prev) = prev_span {
                 self.current_span = prev;
@@ -842,6 +855,7 @@ impl Interpreter {
         res
     }
 
+    #[inline(never)]
     fn eval_unspanned(&mut self, expr: &Expr) -> Result<Value, String> {
         match expr {
             Expr::Number(n) => Ok(Value::Number(*n)),

@@ -130,7 +130,7 @@ Section: devel
 Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
-Recommends: clang
+Depends: clang
 Maintainer: Lisan Programming Language Team <team@lisan.dev>
 Homepage: https://github.com/gitmofficiel-dot/lisan
 Description: Lisan Arabic Programming Language & Desktop Studio IDE

@@ -286,7 +286,7 @@ fn real_main() {
         };
         match result {
             Ok(path) => println!("نجحت الترجمة الأصلية: {}", path.display()),
-            Err(error) => { eprintln!("خطأ في الترجمة الأصلية: {}",error); std::process::exit(1); }
+            Err(error) => { if needs_vm_fallback(&error) { vm_run_and_exit(input); } eprintln!("خطأ في الترجمة الأصلية: {}",error); std::process::exit(1); }
         }
         return;
     }
@@ -421,7 +421,7 @@ fn real_main() {
         let name = if cfg!(windows) { format!("{}.exe", stem) } else { stem.to_string() };
         match lisan::native::build_native(source, std::path::Path::new(&name)) {
             Ok(path) => println!("أُنشئ الملف التنفيذي الأصلي: {}", path.display()),
-            Err(error) => { eprintln!("خطأ في الترجمة الأصلية: {}", error); std::process::exit(1); }
+            Err(error) => { if needs_vm_fallback(&error) { vm_run_and_exit(source); } eprintln!("خطأ في الترجمة الأصلية: {}", error); std::process::exit(1); }
         }
         return;
     }
@@ -563,5 +563,28 @@ fn execute(interpreter: &mut Interpreter, source: &str) {
     match interpreter.run_source(source) {
         Ok(lines) => for output in lines { println!("{}", output); },
         Err(err) => { eprintln!("خطأ: {}", err); std::process::exit(1); },
+    }
+}
+
+fn needs_vm_fallback(e: &str) -> bool { e.contains("Clang") || e.contains("clang") }
+
+fn vm_run_and_exit(p: &std::path::Path) -> ! {
+    if let Ok(s) = std::fs::read_to_string(p) {
+        let mut v = lisan::vm::VM::new();
+        match v.run_source(&s) {
+            Ok(l) => { for x in l { println!("{}", x); } std::process::exit(0); }
+            Err(e) => { eprintln!("VM error: {}", e); }
+        }
+    }
+    std::process::exit(1);
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::needs_vm_fallback;
+    #[test]
+    fn detects_missing_clang() {
+        assert!(needs_vm_fallback("could not run Clang"));
+        assert!(!needs_vm_fallback("classes not supported"));
     }
 }

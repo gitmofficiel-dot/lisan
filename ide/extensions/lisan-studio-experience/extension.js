@@ -668,7 +668,7 @@ function getWelcomeHtml(session) {
 <div class="wrap">
   <div class="hero">
     <div>
-      <span class="badge">عربية خالصة 100% · Lisan v1.2.0 مدمج · مفتوح المصدر</span>
+      <span class="badge">عربية خالصة 100% · Lisan v1.2.0 مدمج · لغة مفتوحة · استوديو مغلق</span>
       <h1>استوديو لسان — Lisan Studio</h1>
       <p>${greeting}</p>
     </div>

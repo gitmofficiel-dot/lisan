@@ -390,12 +390,12 @@ fn real_main() {
     }
     if (args.len() == 2 && args[0] == "--vm") || (args.len() == 1 && lisan::modules::is_source_name(&args[0])) {
         let path_arg = if args.len() == 1 { &args[0] } else { &args[1] };
-        let source = match std::fs::read_to_string(path_arg) {
-            Ok(s) => s,
-            Err(e) => { eprintln!("تعذرت قراءة الملف: {}", e); std::process::exit(1); }
-        };
+        if !std::path::Path::new(path_arg).exists() {
+            eprintln!("تعذرت قراءة الملف: {}", path_arg);
+            std::process::exit(1);
+        }
         let mut vm = lisan::vm::VM::new();
-        match vm.run_source(&source) {
+        match vm.run_file(path_arg) {
             Ok(lines) => for output in lines { println!("{}", output); },
             Err(err) => {
                 match Interpreter::default().run_file(path_arg) {
@@ -575,12 +575,10 @@ fn execute(interpreter: &mut Interpreter, source: &str) {
 fn needs_vm_fallback(e: &str) -> bool { e.contains("Clang") || e.contains("clang") }
 
 fn vm_run_and_exit(p: &std::path::Path) -> ! {
-    if let Ok(s) = std::fs::read_to_string(p) {
-        let mut v = lisan::vm::VM::new();
-        match v.run_source(&s) {
-            Ok(l) => { for x in l { println!("{}", x); } std::process::exit(0); }
-            Err(e) => { eprintln!("VM error: {}", e); }
-        }
+    let mut v = lisan::vm::VM::new();
+    match v.run_file(p) {
+        Ok(l) => { for x in l { println!("{}", x); } std::process::exit(0); }
+        Err(e) => { eprintln!("VM error: {}", e); }
     }
     std::process::exit(1);
 }

@@ -7,8 +7,7 @@ fn vm_examples() {
     v.sort();
     let mut ok = 0usize;
     for p in &v {
-        let s = fs::read_to_string(p).unwrap();
-        if let Err(e) = lisan::vm::VM::new().run_source(&s) {
+        if let Err(e) = lisan::vm::VM::new().run_file(p) {
             println!("VFAIL {}: {}", p.file_name().unwrap().to_string_lossy(), e);
         } else { ok += 1; }
     }

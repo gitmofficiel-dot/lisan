@@ -34,6 +34,8 @@ pub enum OpCode {
 
     /// إدارة المتغيرات العامة
     DefineGlobal(String),
+    /// تعريف متغير محلي داخل النطاق الحالي (جسم دالة أو طريقة)
+    DefineLocal(String),
     GetGlobal(String),
     SetGlobal(String),
     UnpackDefine(Vec<String>),
@@ -96,6 +98,8 @@ pub struct Chunk {
     pub blocks: Vec<Chunk>,
     /// اسم الوسيط المتغير لكل دالة إن وجد
     pub function_varargs: std::collections::HashMap<String, Option<String>>,
+    /// القيم الافتراضية لوسائط كل دالة (لايشء عندما لا يوجد افتراضي أو لا يمكن حسابه وقت الترجمة)
+    pub function_defaults: std::collections::HashMap<String, Vec<Option<Value>>>,
     /// أسماء وسائط كل كتلة فرعية (للدوال المجهولة)
     pub block_params: Vec<Vec<String>>,
 }
@@ -114,6 +118,14 @@ impl Chunk {
         self.instructions.push(op);
         self.lines.push(line);
         self.instructions.len() - 1
+    }
+
+    /// القيمة الافتراضية للوسيط رقم `index` في الدالة المسماة
+    pub fn default_for(&self, name: &str, index: usize) -> Value {
+        match self.function_defaults.get(name).and_then(|defaults| defaults.get(index).cloned().flatten()) {
+            Some(value) => crate::vm::fresh_copy(&value),
+            None => Value::Null,
+        }
     }
 
     pub fn patch_jump(&mut self, jump_index: usize, target: usize) {

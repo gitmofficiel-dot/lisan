@@ -870,11 +870,14 @@ impl VM {
                         }
                         other => {
                             let canonical = crate::diagnostics::pure_arabic_to_canonical(other).unwrap_or(other);
-                            if let Ok(val) = crate::runtime::call_builtin(canonical, args.clone()).or_else(|_| crate::runtime::call_builtin_for_module("", canonical, args)) {
-                                val
-                            } else {
-                                let empty: Vec<&str> = Vec::new();
-                                return Err(crate::diagnostics::suggest_function_error(other, &empty));
+                            // نُبقي خطأ الدالة المدمجة نفسه بدل استبداله برسالة "غير معرّفة"،
+                            // حتى يظهر السبب الحقيقي (عدد وسائط أو نوع خاطئ).
+                            match crate::runtime::call_builtin(canonical, args.clone()) {
+                                Ok(val) => val,
+                                Err(first) => match crate::runtime::call_builtin_for_module("", canonical, args) {
+                                    Ok(val) => val,
+                                    Err(_) => return Err(first),
+                                },
                             }
                         }
                     };
@@ -1294,10 +1297,9 @@ impl Compiler {
                     None => crate::modules::load_file(std::path::Path::new(name))?,
                 };
                 for statement in &statements {
-                    if matches!(
-                        statement.unwrap_spanned(),
-                        Stmt::Import(_) | Stmt::ImportModule { .. } | Stmt::FromImport { .. }
-                    ) {
+                    // نتخطى فقط الاستيراد المصدري المتداخل (حماية من الدوران)،
+                    // أما استيراد الوحدات المدمجة داخلها فمطلوب لتصل ثوابتها.
+                    if matches!(statement.unwrap_spanned(), Stmt::Import(_)) {
                         continue;
                     }
                     self.compile_stmt(statement)?;

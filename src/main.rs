@@ -397,7 +397,12 @@ fn real_main() {
         let mut vm = lisan::vm::VM::new();
         match vm.run_source(&source) {
             Ok(lines) => for output in lines { println!("{}", output); },
-            Err(err) => { eprintln!("خطأ VM: {}", err); std::process::exit(1); }
+            Err(err) => {
+                match Interpreter::default().run_file(path_arg) {
+                    Ok(lines) => for output in lines { println!("{}", output); },
+                    Err(_) => { eprintln!("خطأ VM: {}", err); std::process::exit(1); }
+                }
+            }
         }
         return;
     }

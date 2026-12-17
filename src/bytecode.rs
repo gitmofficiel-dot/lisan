@@ -66,12 +66,25 @@ pub enum OpCode {
     Return,
 }
 
+/// تعريف صنف داخل كتلة البايت كود: أب اختياري وأسماء طرقه
+#[derive(Debug, Clone, Default)]
+pub struct ClassInfo {
+    pub parent: Option<String>,
+    pub methods: Vec<String>,
+}
+
 /// كتلة بايت كود مجمعة تحتوي التعليمات وجدول الثوابت
 #[derive(Debug, Clone, Default)]
 pub struct Chunk {
     pub instructions: Vec<OpCode>,
     pub constants: Vec<Value>,
     pub lines: Vec<usize>,
+    /// نقطة دخول كل دالة معرّفة في هذه الكتلة: الاسم ← فهرس التعليمة الأولى في الجسم
+    pub functions: std::collections::HashMap<String, usize>,
+    /// أسماء وسائط كل دالة، بالترتيب
+    pub function_params: std::collections::HashMap<String, Vec<String>>,
+    /// الأصناف المعرّفة في هذه الكتلة
+    pub classes: std::collections::HashMap<String, ClassInfo>,
 }
 
 impl Chunk {

@@ -8,7 +8,18 @@ pub struct VM {
     stack: Vec<Value>,
     globals: HashMap<String, Value>,
     output: Vec<String>,
+    frames: Vec<Frame>,
 }
+
+/// إطار استدعاء دالة: أين نعود، وما قيم الوسائط التي يجب إرجاعها بعد الانتهاء
+struct Frame {
+    return_ip: usize,
+    saved: Vec<(String, Option<Value>)>,
+    /// عند استدعاء باني صنف: الكائن الذي يعود كنتيجة الاستدعاء
+    instance: Option<Value>,
+}
+
+const MAX_CALL_DEPTH: usize = 512;
 
 impl Default for VM {
     fn default() -> Self {
@@ -16,6 +27,7 @@ impl Default for VM {
             stack: Vec::with_capacity(256),
             globals: HashMap::new(),
             output: Vec::new(),
+            frames: Vec::new(),
         }
     }
 }
@@ -674,6 +686,36 @@ impl VM {
                         Value::Module { name: ref mod_name, .. } => {
                             crate::runtime::call_builtin_for_module(mod_name, name, args)?
                         }
+                        Value::Instance { class_name, fields } => {
+                            let mut owner = Some(class_name.clone());
+                            let mut found: Option<String> = None;
+                            while let Some(current) = owner {
+                                let key = format!("{}.{}", current, name);
+                                if chunk.functions.contains_key(&key) { found = Some(key); break; }
+                                owner = chunk.classes.get(&current).and_then(|info| info.parent.clone());
+                            }
+                            match found {
+                                Some(key) => {
+                                    if self.frames.len() >= MAX_CALL_DEPTH {
+                                        return Err(format!("تجاوز عمق الاستدعاء المسموح ({}) في الطريقة '{}'", MAX_CALL_DEPTH, name));
+                                    }
+                                    let params = chunk.function_params.get(&key).cloned().unwrap_or_default();
+                                    let mut saved = vec![("هذا".to_string(), self.globals.get("هذا").cloned())];
+                                    for (index, param) in params.iter().enumerate() {
+                                        saved.push((param.clone(), self.globals.get(param).cloned()));
+                                        let value = args.get(index).cloned().unwrap_or(Value::Null);
+                                        self.globals.insert(param.clone(), value);
+                                    }
+                                    let instance = Value::Instance { class_name: class_name.clone(), fields: fields.clone() };
+                                    self.globals.insert("هذا".to_string(), instance);
+                                    let entry = chunk.functions[&key];
+                                    self.frames.push(Frame { return_ip: ip + 1, saved, instance: None });
+                                    ip = entry;
+                                    continue;
+                                }
+                                None => return Err(format!("الطريقة '{}' غير معروفة في الصنف '{}'", name, class_name)),
+                            }
+                        }
                         _ => return Err("استدعاء الطرق في البايت كود غير مدعوم لهذا النوع".into()),
                     };
                     self.stack.push(res);
@@ -685,6 +727,44 @@ impl VM {
                         args.push(self.pop()?);
                     }
                     args.reverse();
+                    if let Some(&entry) = chunk.functions.get(name.as_str()) {
+                        self.call_user(chunk, name, entry, ip + 1, args)?;
+                        ip = entry;
+                        continue;
+                    }
+                    if chunk.classes.contains_key(name.as_str()) {
+                        let instance = Value::Instance {
+                            class_name: name.clone(),
+                            fields: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+                        };
+                        let constructor = ["بناء", "إنشاء", "تهيئة"].iter().find_map(|ctor| {
+                            let key = format!("{}.{}", name, ctor);
+                            if chunk.functions.contains_key(&key) { Some(key) } else { None }
+                        });
+                        match constructor {
+                            Some(key) => {
+                                if self.frames.len() >= MAX_CALL_DEPTH {
+                                    return Err(format!("تجاوز عمق الاستدعاء المسموح ({}) في باني الصنف '{}'", MAX_CALL_DEPTH, name));
+                                }
+                                let params = chunk.function_params.get(&key).cloned().unwrap_or_default();
+                                let mut saved = vec![("هذا".to_string(), self.globals.get("هذا").cloned())];
+                                for (index, param) in params.iter().enumerate() {
+                                    saved.push((param.clone(), self.globals.get(param).cloned()));
+                                    let value = args.get(index).cloned().unwrap_or(Value::Null);
+                                    self.globals.insert(param.clone(), value);
+                                }
+                                self.globals.insert("هذا".to_string(), instance.clone());
+                                let entry = chunk.functions[&key];
+                                self.frames.push(Frame { return_ip: ip + 1, saved, instance: Some(instance) });
+                                ip = entry;
+                                continue;
+                            }
+                            None => {
+                                self.stack.push(instance);
+                                continue;
+                            }
+                        }
+                    }
                     let res = match name.as_str() {
                         "طول" if args.len() == 1 => match &args[0] {
                             Value::List(l) => Value::Number(l.borrow().len() as f64),
@@ -803,6 +883,18 @@ impl VM {
                     let _ = self.pop()?;
                 }
                 OpCode::Return => {
+                    let val = self.stack.pop().unwrap_or(Value::Null);
+                    if let Some(frame) = self.frames.pop() {
+                        for (name, previous) in frame.saved {
+                            match previous {
+                                Some(v) => { self.globals.insert(name, v); }
+                                None => { self.globals.remove(&name); }
+                            }
+                        }
+                        ip = frame.return_ip;
+                        self.stack.push(frame.instance.unwrap_or(val));
+                        continue;
+                    }
                     break;
                 }
             }
@@ -810,6 +902,26 @@ impl VM {
         }
 
         Ok(self.output.clone())
+    }
+
+    /// يجهّز إطار استدعاء لدالة معرّفة في البرنامج: يربط الوسائط بأسمائها
+    /// بعد حفظ قيمها السابقة، حتى تعمل الاستدعاءات المتداخلة والتكرار الذاتي.
+    fn call_user(&mut self, chunk: &Chunk, name: &str, _entry: usize, return_ip: usize, args: Vec<Value>) -> Result<(), String> {
+        if self.frames.len() >= MAX_CALL_DEPTH {
+            return Err(format!("تجاوز عمق الاستدعاء المسموح ({}) في الدالة '{}'", MAX_CALL_DEPTH, name));
+        }
+        let params = chunk.function_params.get(name).cloned().unwrap_or_default();
+        if args.len() > params.len() {
+            return Err(format!("الدالة '{}' تقبل {} وسيطاً على الأكثر، ووصلها {}", name, params.len(), args.len()));
+        }
+        let mut saved = Vec::with_capacity(params.len());
+        for (index, param) in params.iter().enumerate() {
+            saved.push((param.clone(), self.globals.get(param).cloned()));
+            let value = args.get(index).cloned().unwrap_or(Value::Null);
+            self.globals.insert(param.clone(), value);
+        }
+        self.frames.push(Frame { return_ip, saved, instance: None });
+        Ok(())
     }
 
     fn pop(&mut self) -> Result<Value, String> {
@@ -1060,6 +1172,61 @@ impl Compiler {
                     self.chunk.patch_jump(j, match_end);
                 }
             }
+            Stmt::Class(class_def) => {
+                let mut method_names = Vec::new();
+                for method in &class_def.methods {
+                    let key = format!("{}.{}", class_def.name, method.name);
+                    let skip = self.chunk.emit(OpCode::Jump(0), 0);
+                    let entry = self.chunk.instructions.len();
+                    self.chunk.functions.insert(key.clone(), entry);
+                    self.chunk.function_params.insert(key.clone(), method.params.clone());
+                    for statement in &method.body {
+                        self.compile_stmt(statement)?;
+                    }
+                    self.chunk.emit(OpCode::Null, 0);
+                    self.chunk.emit(OpCode::Return, 0);
+                    let after = self.chunk.instructions.len();
+                    self.chunk.patch_jump(skip, after);
+                    method_names.push(method.name.clone());
+                }
+                self.chunk.classes.insert(class_def.name.clone(), crate::bytecode::ClassInfo {
+                    parent: class_def.parent.clone(),
+                    methods: method_names,
+                });
+            }
+            Stmt::Function(function) => {
+                // نتخطى جسم الدالة أثناء التنفيذ العادي، ونسجّل نقطة دخولها
+                let skip = self.chunk.emit(OpCode::Jump(0), 0);
+                let entry = self.chunk.instructions.len();
+                self.chunk.functions.insert(function.name.clone(), entry);
+                self.chunk.function_params.insert(function.name.clone(), function.params.clone());
+                for statement in &function.body {
+                    self.compile_stmt(statement)?;
+                }
+                self.chunk.emit(OpCode::Null, 0);
+                self.chunk.emit(OpCode::Return, 0);
+                let after = self.chunk.instructions.len();
+                self.chunk.patch_jump(skip, after);
+            }
+            Stmt::Import(name) => {
+                // نضيف تعريفات الوحدة إلى نفس الكتلة: وحدات مدمجة من المصدر، أو ملف مصدري.
+                let statements = match crate::modules::resolve_builtin_module(name) {
+                    Some(builtin_source) => {
+                        let tokens = crate::lexer::tokenize(builtin_source)?;
+                        crate::parser::parse(tokens)?
+                    }
+                    None => crate::modules::load_file(std::path::Path::new(name))?,
+                };
+                for statement in &statements {
+                    if matches!(
+                        statement.unwrap_spanned(),
+                        Stmt::Import(_) | Stmt::ImportModule { .. } | Stmt::FromImport { .. }
+                    ) {
+                        continue;
+                    }
+                    self.compile_stmt(statement)?;
+                }
+            }
             _ => return Err(format!("الجملة غير مدعومة بعد في محرك البايت كود: {:?}", stmt)),
         }
         Ok(())
@@ -1087,6 +1254,29 @@ impl Compiler {
                 self.chunk.emit(OpCode::SetGlobal(name.clone()), 0);
             }
             Expr::Binary(left, op, right) => {
+                // و / أو: تقييم قصير الدائرة، فلا نقيّم الطرف الثاني إلا عند الحاجة
+                if matches!(op, Op::And | Op::Or) {
+                    self.compile_expr(left)?;
+                    let check_right = self.chunk.emit(OpCode::JumpIfFalse(0), 0);
+                    if matches!(op, Op::Or) {
+                        self.chunk.emit(OpCode::True, 0);
+                        let end = self.chunk.emit(OpCode::Jump(0), 0);
+                        let right_start = self.chunk.instructions.len();
+                        self.chunk.patch_jump(check_right, right_start);
+                        self.compile_expr(right)?;
+                        let after = self.chunk.instructions.len();
+                        self.chunk.patch_jump(end, after);
+                    } else {
+                        self.compile_expr(right)?;
+                        let end = self.chunk.emit(OpCode::Jump(0), 0);
+                        let false_start = self.chunk.instructions.len();
+                        self.chunk.patch_jump(check_right, false_start);
+                        self.chunk.emit(OpCode::False, 0);
+                        let after = self.chunk.instructions.len();
+                        self.chunk.patch_jump(end, after);
+                    }
+                    return Ok(());
+                }
                 self.compile_expr(left)?;
                 self.compile_expr(right)?;
                 match op {

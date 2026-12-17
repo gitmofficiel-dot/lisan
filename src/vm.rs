@@ -1446,9 +1446,14 @@ mod tests {
     }
 
     #[test]
-    fn test_vm_rejects_unsupported_statements_instead_of_silent_drop() {
+    fn test_vm_runs_user_functions_and_rejects_unsupported_statements() {
+        // الدوال صارت مدعومة: نتأكد أنها تعمل فعلاً
         let mut vm = VM::new();
-        let err = vm.run_source("دالة اجمع(أ، ب) { أرجع أ + ب } اطبع(اجمع(2، 3))").unwrap_err();
+        let out = vm.run_source("دالة اجمع(أ، ب) { أرجع أ + ب } اطبع(اجمع(2، 3))").unwrap();
+        assert_eq!(out, ["5"]);
+        // وما زال ما لم يُنفَّذ يُرفض بصراحة بدل أن يُهمل بصمت
+        let mut vm2 = VM::new();
+        let err = vm2.run_source("حاول { اطبع(1) } التقط (استثناء) { اطبع(2) }").unwrap_err();
         assert!(err.contains("الجملة غير مدعومة بعد في محرك البايت كود"));
     }
 

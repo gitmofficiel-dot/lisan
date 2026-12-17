@@ -86,7 +86,7 @@ mkdir -p \
     "$APP_BUNDLE/Contents/Resources/examples" \
     "$APP_BUNDLE/Contents/Resources/vscode"
 
-cp "$ROOT_DIR/desktop/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+cp "$ROOT_DIR/scripts/packaging/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/lisan"
 chmod 755 "$APP_BUNDLE/Contents/MacOS/lisan"
 

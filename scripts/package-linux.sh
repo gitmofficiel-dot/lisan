@@ -68,7 +68,7 @@ cp "$BIN_PATH" "$TAR_STAGE/lisan"
 chmod 755 "$TAR_STAGE/lisan"
 cp -r "$ROOT_DIR/examples/"* "$TAR_STAGE/examples/" 2>/dev/null || true
 cp -r "$ROOT_DIR/editors/vscode" "$TAR_STAGE/editors/" 2>/dev/null || true
-cp "$ROOT_DIR/desktop/lisan.desktop" "$TAR_STAGE/desktop/lisan.desktop"
+cp "$ROOT_DIR/scripts/packaging/lisan.desktop" "$TAR_STAGE/scripts/packaging/lisan.desktop"
 cp "$ROOT_DIR/README.md" "$TAR_STAGE/README.md"
 cp "$ROOT_DIR/LICENSE" "$TAR_STAGE/LICENSE"
 
@@ -91,7 +91,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     cp "$BIN_PATH" "$DEB_STAGE/usr/bin/lisan"
     chmod 755 "$DEB_STAGE/usr/bin/lisan"
 
-    cp "$ROOT_DIR/desktop/lisan.desktop" "$DEB_STAGE/usr/share/applications/lisan.desktop"
+    cp "$ROOT_DIR/scripts/packaging/lisan.desktop" "$DEB_STAGE/usr/share/applications/lisan.desktop"
     chmod 644 "$DEB_STAGE/usr/share/applications/lisan.desktop"
 
     if [ -f "$ROOT_DIR/assets/logo.svg" ]; then

@@ -25,7 +25,7 @@ echo "🎨 تثبيت ملحق لسان في VS Code (Installing Lisan Editor Ex
 for ext_dir in "$HOME/.vscode-server/extensions" "$HOME/.vscode-remote/extensions"; do
     mkdir -p "$ext_dir"
     rm -rf "$ext_dir/lisan-lang.lisan-arabic-lang-1.0.0"
-    cp -r editors/vscode "$ext_dir/lisan-lang.lisan-arabic-lang-1.0.0"
+    # cp -r editors/vscode "$ext_dir/lisan-lang.lisan-arabic-lang-1.0.0"
 done
 
 # 5. بناء حزمة WebAssembly للويب

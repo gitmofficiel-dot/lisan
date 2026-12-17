@@ -48,12 +48,14 @@ impl VM {
     /// تنفيذ كتلة بايت كود مجمعة
     pub fn interpret(&mut self, chunk: &Chunk) -> Result<Vec<String>, String> {
         self.output.clear();
-        self.run(chunk)?;
+        let root = chunk.clone();
+        self.run(chunk, &root)?;
         Ok(self.output.clone())
     }
 
     /// ينفّذ كتلة واحدة دون مسح المخرجات السابقة (تستخدمها الكتل الفرعية).
-    fn run(&mut self, chunk: &Chunk) -> Result<(), String> {
+    /// `root` هي الكتلة الأم التي تحمل جدول الكتل الفرعية والدوال.
+    fn run(&mut self, chunk: &Chunk, root: &Chunk) -> Result<(), String> {
         let mut ip = 0;
         let len = chunk.instructions.len();
 
@@ -738,6 +740,26 @@ impl VM {
                         ip = entry;
                         continue;
                     }
+                    if let Some(Value::LambdaRef(index)) = self.globals.get(name.as_str()).cloned() {
+                        let params = root.block_params.get(index).cloned().unwrap_or_default();
+                        if args.len() > params.len() {
+                            return Err(format!("الدالة المجهولة تقبل {} وسيطاً على الأكثر، ووصلها {}", params.len(), args.len()));
+                        }
+                        let depth = self.stack.len();
+                        let mut saved = Vec::with_capacity(params.len());
+                        for (position, param) in params.iter().enumerate() {
+                            saved.push((param.clone(), self.globals.get(param).cloned()));
+                            let value = args.get(position).cloned().unwrap_or(Value::Null);
+                            self.globals.insert(param.clone(), value);
+                        }
+                        self.frames.push(Frame { return_ip: usize::MAX, saved, instance: None });
+                        self.run_block(root, index)?;
+                        if self.stack.len() == depth {
+                            self.stack.push(Value::Null);
+                        }
+                        ip += 1;
+                        continue;
+                    }
                     if chunk.classes.contains_key(name.as_str()) {
                         let instance = Value::Instance {
                             class_name: name.clone(),
@@ -782,6 +804,7 @@ impl VM {
                             _ => return Err("طول تتطلب قائمة أو نصاً أو قاموساً أو كائناً".into()),
                         },
                         "نوع" if args.len() == 1 => match &args[0] {
+                            Value::LambdaRef(_) => Value::Text("دالة".into()),
                             Value::Number(_) => Value::Text("رقم".into()),
                             Value::Text(_) => Value::Text("نص".into()),
                             Value::Bool(_) => Value::Text("منطقي".into()),
@@ -889,18 +912,18 @@ impl VM {
                     return Err(value.to_string());
                 }
                 OpCode::RunBlock(index) => {
-                    self.run_block(chunk, *index)?;
+                    self.run_block(root, *index)?;
                 }
                 OpCode::TryCatch(try_idx, catch_idx, fin_idx, catch_var) => {
                     let mut pending: Option<String> = None;
-                    match self.run_block(chunk, *try_idx) {
+                    match self.run_block(root, *try_idx) {
                         Ok(()) => {}
                         Err(error) => match catch_idx {
                             Some(index) => {
                                 if let Some(name) = catch_var {
                                     self.globals.insert(name.clone(), Value::Text(error));
                                 }
-                                if let Err(inner) = self.run_block(chunk, *index) {
+                                if let Err(inner) = self.run_block(root, *index) {
                                     pending = Some(inner);
                                 }
                             }
@@ -908,7 +931,7 @@ impl VM {
                         },
                     }
                     if let Some(index) = fin_idx {
-                        if let Err(inner) = self.run_block(chunk, *index) {
+                        if let Err(inner) = self.run_block(root, *index) {
                             pending = Some(inner);
                         }
                     }
@@ -946,9 +969,9 @@ impl VM {
     }
 
     /// ينفّذ كتلة فرعية محفوظة في الكتلة الأم.
-    fn run_block(&mut self, chunk: &Chunk, index: usize) -> Result<(), String> {
-        let block = chunk.blocks[index].clone();
-        self.run(&block)
+    fn run_block(&mut self, root: &Chunk, index: usize) -> Result<(), String> {
+        let block = root.blocks[index].clone();
+        self.run(&block, root)
     }
 
     /// يجهّز إطار استدعاء لدالة معرّفة في البرنامج: يربط الوسائط بأسمائها
@@ -1312,6 +1335,10 @@ impl Compiler {
 
     /// يجمّع قائمة جمل في كتلة فرعية ويحفظها في الكتلة الحالية، ويعيد فهرسها.
     fn compile_sub(&mut self, statements: &[Stmt]) -> Result<usize, String> {
+        self.compile_sub_with_params(statements, Vec::new())
+    }
+
+    fn compile_sub_with_params(&mut self, statements: &[Stmt], params: Vec<String>) -> Result<usize, String> {
         let outer = std::mem::take(&mut self.chunk);
         self.chunk = Chunk::new();
         let mut outcome = Ok(());
@@ -1324,6 +1351,7 @@ impl Compiler {
         let inner = std::mem::replace(&mut self.chunk, outer);
         outcome?;
         self.chunk.blocks.push(inner);
+        self.chunk.block_params.push(params);
         Ok(self.chunk.blocks.len() - 1)
     }
 
@@ -1500,8 +1528,10 @@ impl Compiler {
                 self.compile_expr(val)?;
                 self.chunk.emit(OpCode::SetProperty(prop.clone()), 0);
             }
-            Expr::Lambda(..) => {
-                return Err("الدوال المجهولة (Lambda) تعمل حالياً عبر المفسّر".into());
+            Expr::Lambda(params, body) => {
+                let index = self.compile_sub_with_params(body, params.clone())?;
+                let idx = self.chunk.add_constant(Value::LambdaRef(index));
+                self.chunk.emit(OpCode::Constant(idx), 0);
             }
             Expr::AssignUnpack(..) => {
                 return Err("فك التعبئة غير مسموح كتعبير مستقل داخل تعبير آخر".into());

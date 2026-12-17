@@ -932,6 +932,7 @@ fn collect_declared_variables(stmts: &[Stmt]) -> Vec<String> {
 
 fn arabic_type_name(val: &Value) -> &'static str {
     match val {
+        Value::LambdaRef(_) => "دالة",
         Value::Number(_) => "عدد",
         Value::Text(_) => "نص",
         Value::Bool(_) => "منطقي",

@@ -86,6 +86,8 @@ pub enum Value {
         body: Vec<Stmt>,
         captured: Vec<(String, Value)>,
     },
+    /// دالة مجهولة مجمّعة إلى بايت كود: فهرس كتلتها
+    LambdaRef(usize),
 }
 
 impl Value {
@@ -117,7 +119,7 @@ impl Value {
             Value::Tuple(t) => !t.is_empty(),
             Value::Set(s) => !s.borrow().is_empty(),
             Value::Map(m) => !m.borrow().is_empty(),
-            Value::Instance { .. } | Value::Module { .. } | Value::Lambda { .. } => true,
+            Value::Instance { .. } | Value::Module { .. } | Value::Lambda { .. } | Value::LambdaRef(_) => true,
         }
     }
 }
@@ -125,6 +127,7 @@ impl Value {
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Value::LambdaRef(_) => write!(f, "دالة"),
             Value::Number(n) => write!(f, "{}", n),
             Value::Text(s) => write!(f, "{}", s),
             Value::Bool(true) => write!(f, "صحيح"),
@@ -2211,6 +2214,7 @@ pub(crate) fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String
         "نوع" => {
             require_args(name, &args, 1)?;
             let kind = match &args[0] {
+                Value::LambdaRef(_) => "دالة".to_string(),
                 Value::Number(_) => "رقم".to_string(),
                 Value::Text(_) => "نص".to_string(),
                 Value::Bool(_) => "منطقي".to_string(),

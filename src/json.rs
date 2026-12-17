@@ -237,6 +237,7 @@ where
 
 fn serialize_value(value: &Value, out: &mut String) -> Result<(), String> {
     match value {
+        Value::LambdaRef(_) => return Err("لا يمكن ترميز دالة مجهولة إلى JSON".into()),
         Value::Null => out.push_str("null"),
         Value::Bool(true) => out.push_str("true"),
         Value::Bool(false) => out.push_str("false"),

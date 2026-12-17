@@ -96,6 +96,8 @@ pub struct Chunk {
     pub blocks: Vec<Chunk>,
     /// اسم الوسيط المتغير لكل دالة إن وجد
     pub function_varargs: std::collections::HashMap<String, Option<String>>,
+    /// أسماء وسائط كل كتلة فرعية (للدوال المجهولة)
+    pub block_params: Vec<Vec<String>>,
 }
 
 impl Chunk {

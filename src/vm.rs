@@ -355,6 +355,7 @@ impl VM {
                 OpCode::SetIndex(var_name) => {
                     let val = self.pop()?;
                     let index = self.pop()?;
+                    self.stack.push(val.clone());
                     if let Some(target) = self.globals.get_mut(var_name) {
                         match target {
                             Value::List(items) => match index {

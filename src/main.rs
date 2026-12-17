@@ -388,8 +388,9 @@ fn real_main() {
         execute(&mut Interpreter::for_cli(), &args[1]);
         return;
     }
-    if args.len() == 2 && args[0] == "--vm" {
-        let source = match std::fs::read_to_string(&args[1]) {
+    if (args.len() == 2 && args[0] == "--vm") || (args.len() == 1 && lisan::modules::is_source_name(&args[0])) {
+        let path_arg = if args.len() == 1 { &args[0] } else { &args[1] };
+        let source = match std::fs::read_to_string(path_arg) {
             Ok(s) => s,
             Err(e) => { eprintln!("تعذرت قراءة الملف: {}", e); std::process::exit(1); }
         };
@@ -415,7 +416,7 @@ fn real_main() {
         }
         return;
     }
-    if args.len() == 1 && lisan::modules::is_source_name(&args[0]) {
+    if false && args.len() == 1 && lisan::modules::is_source_name(&args[0]) {
         let source = std::path::Path::new(&args[0]);
         let stem = source.file_stem().unwrap().to_string_lossy();
         let name = if cfg!(windows) { format!("{}.exe", stem) } else { stem.to_string() };

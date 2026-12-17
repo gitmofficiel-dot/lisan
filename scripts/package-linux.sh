@@ -63,7 +63,7 @@ trap 'rm -rf "$STAGE_BASE"' EXIT
 
 # 1. إنشاء أرشيف التوزيع المحمول (.tar.gz)
 TAR_STAGE="$STAGE_BASE/tar"
-mkdir -p "$TAR_STAGE/examples" "$TAR_STAGE/editors" "$TAR_STAGE/desktop"
+mkdir -p "$TAR_STAGE/examples" "$TAR_STAGE/editors" "$TAR_STAGE/desktop" "$TAR_STAGE/scripts/packaging"
 cp "$BIN_PATH" "$TAR_STAGE/lisan"
 chmod 755 "$TAR_STAGE/lisan"
 cp -r "$ROOT_DIR/examples/"* "$TAR_STAGE/examples/" 2>/dev/null || true

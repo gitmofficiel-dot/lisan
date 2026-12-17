@@ -43,7 +43,6 @@ try {
     Copy-Item (Join-Path $RootDir "examples") (Join-Path $StageDir "examples") -Recurse -Force
     $EditorsStage = Join-Path $StageDir "editors"
     New-Item -ItemType Directory -Force -Path $EditorsStage | Out-Null
-    Copy-Item (Join-Path $RootDir "editors\vscode") (Join-Path $EditorsStage "vscode") -Recurse -Force
 
     # إنشاء مشغل استوديو لسان لسطح المكتب بنقرة مزدوجة
     $StudioBat = @"

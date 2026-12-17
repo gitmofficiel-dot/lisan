@@ -59,6 +59,13 @@ pub enum OpCode {
     SetProperty(String),
     CallMethod(String, usize),
 
+    /// حاول/التقط/أخيرًا: فهارس الكتل الفرعية
+    TryCatch(usize, Option<usize>, Option<usize>, Option<String>),
+    /// تنفيذ كتلة فرعية (تستخدمها جملة استخدم)
+    RunBlock(usize),
+    /// رفع خطأ بقيمة (جملة ارمِ)
+    Throw,
+
     /// استدعاء الدوال والدوال المدمجة
     CallBuiltin(String, usize),
     Print,
@@ -85,6 +92,10 @@ pub struct Chunk {
     pub function_params: std::collections::HashMap<String, Vec<String>>,
     /// الأصناف المعرّفة في هذه الكتلة
     pub classes: std::collections::HashMap<String, ClassInfo>,
+    /// كتل فرعية: أجسام حاول/التقط/أخيرًا
+    pub blocks: Vec<Chunk>,
+    /// اسم الوسيط المتغير لكل دالة إن وجد
+    pub function_varargs: std::collections::HashMap<String, Option<String>>,
 }
 
 impl Chunk {

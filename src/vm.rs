@@ -48,6 +48,12 @@ impl VM {
     /// تنفيذ كتلة بايت كود مجمعة
     pub fn interpret(&mut self, chunk: &Chunk) -> Result<Vec<String>, String> {
         self.output.clear();
+        self.run(chunk)?;
+        Ok(self.output.clone())
+    }
+
+    /// ينفّذ كتلة واحدة دون مسح المخرجات السابقة (تستخدمها الكتل الفرعية).
+    fn run(&mut self, chunk: &Chunk) -> Result<(), String> {
         let mut ip = 0;
         let len = chunk.instructions.len();
 
@@ -875,6 +881,38 @@ impl VM {
                     self.stack.push(res);
                 }
 
+                OpCode::Throw => {
+                    let value = self.pop()?;
+                    return Err(value.to_string());
+                }
+                OpCode::RunBlock(index) => {
+                    self.run_block(chunk, *index)?;
+                }
+                OpCode::TryCatch(try_idx, catch_idx, fin_idx, catch_var) => {
+                    let mut pending: Option<String> = None;
+                    match self.run_block(chunk, *try_idx) {
+                        Ok(()) => {}
+                        Err(error) => match catch_idx {
+                            Some(index) => {
+                                if let Some(name) = catch_var {
+                                    self.globals.insert(name.clone(), Value::Text(error));
+                                }
+                                if let Err(inner) = self.run_block(chunk, *index) {
+                                    pending = Some(inner);
+                                }
+                            }
+                            None => pending = Some(error),
+                        },
+                    }
+                    if let Some(index) = fin_idx {
+                        if let Err(inner) = self.run_block(chunk, *index) {
+                            pending = Some(inner);
+                        }
+                    }
+                    if let Some(error) = pending {
+                        return Err(error);
+                    }
+                }
                 OpCode::Print => {
                     let val = self.pop()?;
                     self.output.push(val.to_string());
@@ -901,7 +939,13 @@ impl VM {
             ip += 1;
         }
 
-        Ok(self.output.clone())
+        Ok(())
+    }
+
+    /// ينفّذ كتلة فرعية محفوظة في الكتلة الأم.
+    fn run_block(&mut self, chunk: &Chunk, index: usize) -> Result<(), String> {
+        let block = chunk.blocks[index].clone();
+        self.run(&block)
     }
 
     /// يجهّز إطار استدعاء لدالة معرّفة في البرنامج: يربط الوسائط بأسمائها
@@ -911,14 +955,20 @@ impl VM {
             return Err(format!("تجاوز عمق الاستدعاء المسموح ({}) في الدالة '{}'", MAX_CALL_DEPTH, name));
         }
         let params = chunk.function_params.get(name).cloned().unwrap_or_default();
-        if args.len() > params.len() {
+        let vararg = chunk.function_varargs.get(name).cloned().flatten();
+        if vararg.is_none() && args.len() > params.len() {
             return Err(format!("الدالة '{}' تقبل {} وسيطاً على الأكثر، ووصلها {}", name, params.len(), args.len()));
         }
-        let mut saved = Vec::with_capacity(params.len());
+        let mut saved = Vec::with_capacity(params.len() + 1);
         for (index, param) in params.iter().enumerate() {
             saved.push((param.clone(), self.globals.get(param).cloned()));
             let value = args.get(index).cloned().unwrap_or(Value::Null);
             self.globals.insert(param.clone(), value);
+        }
+        if let Some(name) = vararg {
+            saved.push((name.clone(), self.globals.get(&name).cloned()));
+            let rest: Vec<Value> = args.iter().skip(params.len()).cloned().collect();
+            self.globals.insert(name, Value::list(rest));
         }
         self.frames.push(Frame { return_ip, saved, instance: None });
         Ok(())
@@ -1092,6 +1142,10 @@ impl Compiler {
                     return Err("أمر 'تابع' (continue) مسموح به فقط داخل حلقات التكرار".into());
                 }
             }
+            Stmt::Throw(expr) => {
+                self.compile_expr(expr)?;
+                self.chunk.emit(OpCode::Throw, 0);
+            }
             Stmt::Return(maybe_expr) => {
                 if let Some(e) = maybe_expr {
                     self.compile_expr(e)?;
@@ -1180,6 +1234,7 @@ impl Compiler {
                     let entry = self.chunk.instructions.len();
                     self.chunk.functions.insert(key.clone(), entry);
                     self.chunk.function_params.insert(key.clone(), method.params.clone());
+                    self.chunk.function_varargs.insert(key.clone(), method.vararg.clone());
                     for statement in &method.body {
                         self.compile_stmt(statement)?;
                     }
@@ -1200,6 +1255,7 @@ impl Compiler {
                 let entry = self.chunk.instructions.len();
                 self.chunk.functions.insert(function.name.clone(), entry);
                 self.chunk.function_params.insert(function.name.clone(), function.params.clone());
+                self.chunk.function_varargs.insert(function.name.clone(), function.vararg.clone());
                 for statement in &function.body {
                     self.compile_stmt(statement)?;
                 }
@@ -1207,6 +1263,26 @@ impl Compiler {
                 self.chunk.emit(OpCode::Return, 0);
                 let after = self.chunk.instructions.len();
                 self.chunk.patch_jump(skip, after);
+            }
+            Stmt::With { expr, alias, body } => {
+                self.compile_expr(expr)?;
+                let temp = format!("__مع__{}__", self.chunk.instructions.len());
+                self.chunk.emit(OpCode::DefineGlobal(temp.clone()), 0);
+                if let Some(name) = alias {
+                    self.chunk.emit(OpCode::GetGlobal(temp.clone()), 0);
+                    self.chunk.emit(OpCode::DefineGlobal(name.clone()), 0);
+                }
+                let index = self.compile_sub(body)?;
+                self.chunk.emit(OpCode::RunBlock(index), 0);
+            }
+            Stmt::TryCatch { try_body, catch_var, catch_body, finally_body } => {
+                let try_idx = self.compile_sub(try_body)?;
+                let catch_idx = if catch_body.is_empty() { None } else { Some(self.compile_sub(catch_body)?) };
+                let fin_idx = match finally_body {
+                    Some(body) if !body.is_empty() => Some(self.compile_sub(body)?),
+                    _ => None,
+                };
+                self.chunk.emit(OpCode::TryCatch(try_idx, catch_idx, fin_idx, catch_var.clone()), 0);
             }
             Stmt::Import(name) => {
                 // نضيف تعريفات الوحدة إلى نفس الكتلة: وحدات مدمجة من المصدر، أو ملف مصدري.
@@ -1230,6 +1306,23 @@ impl Compiler {
             _ => return Err(format!("الجملة غير مدعومة بعد في محرك البايت كود: {:?}", stmt)),
         }
         Ok(())
+    }
+
+    /// يجمّع قائمة جمل في كتلة فرعية ويحفظها في الكتلة الحالية، ويعيد فهرسها.
+    fn compile_sub(&mut self, statements: &[Stmt]) -> Result<usize, String> {
+        let outer = std::mem::take(&mut self.chunk);
+        self.chunk = Chunk::new();
+        let mut outcome = Ok(());
+        for statement in statements {
+            if let Err(error) = self.compile_stmt(statement) {
+                outcome = Err(error);
+                break;
+            }
+        }
+        let inner = std::mem::replace(&mut self.chunk, outer);
+        outcome?;
+        self.chunk.blocks.push(inner);
+        Ok(self.chunk.blocks.len() - 1)
     }
 
     fn compile_expr(&mut self, expr: &Expr) -> Result<(), String> {
@@ -1446,15 +1539,15 @@ mod tests {
     }
 
     #[test]
-    fn test_vm_runs_user_functions_and_rejects_unsupported_statements() {
+    fn test_vm_runs_user_functions_and_catches_thrown_errors() {
         // الدوال صارت مدعومة: نتأكد أنها تعمل فعلاً
         let mut vm = VM::new();
         let out = vm.run_source("دالة اجمع(أ، ب) { أرجع أ + ب } اطبع(اجمع(2، 3))").unwrap();
         assert_eq!(out, ["5"]);
-        // وما زال ما لم يُنفَّذ يُرفض بصراحة بدل أن يُهمل بصمت
+        // وارمِ/التقط يعملان: الخطأ المرفوع يصل إلى كتلة الالتقاط
         let mut vm2 = VM::new();
-        let err = vm2.run_source("حاول { اطبع(1) } التقط (استثناء) { اطبع(2) }").unwrap_err();
-        assert!(err.contains("الجملة غير مدعومة بعد في محرك البايت كود"));
+        let caught = vm2.run_source("حاول { ارمِ \"خطأ\" } التقط (هـ) { اطبع(هـ) }").unwrap();
+        assert_eq!(caught, ["خطأ"]);
     }
 
     #[test]

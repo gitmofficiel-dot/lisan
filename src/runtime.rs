@@ -2108,6 +2108,8 @@ fn checked_int(value: &Value, fn_name: &str) -> Result<i64, String> {
 pub(crate) fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
     let name = crate::diagnostics::pure_arabic_to_canonical(name).unwrap_or(name);
     match name {
+        "أحرف_كبيرة" | "احرف_كبيرة" if args.len() == 1 => Ok(Value::Text(args[0].to_string().to_uppercase())),
+        "أحرف_صغيرة" | "احرف_صغيرة" if args.len() == 1 => Ok(Value::Text(args[0].to_string().to_lowercase())),
         "تحقق" => {
             require_args(name, &args, 1)?;
             match args[0] {

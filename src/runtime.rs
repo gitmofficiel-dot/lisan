@@ -2105,7 +2105,7 @@ fn checked_int(value: &Value, fn_name: &str) -> Result<i64, String> {
     }
 }
 
-fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
+pub(crate) fn call_builtin(name: &str, args: Vec<Value>) -> Result<Value, String> {
     let name = crate::diagnostics::pure_arabic_to_canonical(name).unwrap_or(name);
     match name {
         "تحقق" => {

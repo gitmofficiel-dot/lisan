@@ -783,7 +783,7 @@ impl VM {
                         }
                         other => {
                             let canonical = crate::diagnostics::pure_arabic_to_canonical(other).unwrap_or(other);
-                            if let Ok(val) = crate::runtime::call_builtin_for_module("", canonical, args) {
+                            if let Ok(val) = crate::runtime::call_builtin(canonical, args.clone()).or_else(|_| crate::runtime::call_builtin_for_module("", canonical, args)) {
                                 val
                             } else {
                                 let empty: Vec<&str> = Vec::new();

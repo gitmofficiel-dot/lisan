@@ -15,6 +15,17 @@ pub struct VM {
     base_dir: Option<std::path::PathBuf>,
     /// قيمة أرجع المعلّقة أثناء فك الكتل الفرعية
     pending_return: Option<Value>,
+    /// إشارة توقف أو متابعة معلّقة من كتلة داخلية
+    loop_signal: Option<LoopSignal>,
+    /// عدّاد معرّفات تنفيذ أجسام الدوال (تُميّز كل استدعاء عن المستوى الأعلى)
+    next_body_id: usize,
+}
+
+/// إشارة تحكم قادمة من كتلة داخلية إلى الحلقة التي تحتويها
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum LoopSignal {
+    Break,
+    Continue,
 }
 
 /// إطار استدعاء دالة: أين نعود، وما الكائن الذي يعود من باني الصنف
@@ -22,8 +33,8 @@ struct Frame {
     return_ip: usize,
     /// عند استدعاء باني صنف: الكائن الذي يعود كنتيجة الاستدعاء
     instance: Option<Value>,
-    /// عمق الكتلة التي أجرت الاستدعاء: تحدد أي كتلة تستهلك العودة
-    caller_depth: usize,
+    /// معرّف الكتلة التي أجرت الاستدعاء: تحدد أي كتلة تستهلك العودة
+    caller_chunk: usize,
 }
 
 /// نتيجة تنفيذ كتلة فرعية بالنسبة لجملة أرجع
@@ -48,6 +59,8 @@ impl Default for VM {
             frames: Vec::new(),
             base_dir: None,
             pending_return: None,
+            loop_signal: None,
+            next_body_id: 0,
         }
     }
 }
@@ -78,14 +91,19 @@ impl VM {
     pub fn interpret(&mut self, chunk: &Chunk) -> Result<Vec<String>, String> {
         self.output.clear();
         let root = chunk.clone();
-        self.run(chunk, &root, 0)?;
+        self.run(chunk, &root, 0, 0)?;
         Ok(self.output.clone())
     }
 
     /// ينفّذ كتلة واحدة دون مسح المخرجات السابقة (تستخدمها الكتل الفرعية).
     /// `root` هي الكتلة الأم التي تحمل جدول الكتل الفرعية والدوال.
-    fn run(&mut self, chunk: &Chunk, root: &Chunk, depth: usize) -> Result<(), String> {
-        let mut ip = 0;
+    fn run(&mut self, chunk: &Chunk, root: &Chunk, depth: usize, chunk_id: usize) -> Result<(), String> {
+        self.run_from(chunk, root, depth, chunk_id, 0)
+    }
+
+    /// ينفّذ كتلة ابتداءً من تعليمة محددة (أجسام الدوال تعيش في الكتلة الجذرية)
+    fn run_from(&mut self, chunk: &Chunk, root: &Chunk, depth: usize, chunk_id: usize, start: usize) -> Result<(), String> {
+        let mut ip = start;
         let len = chunk.instructions.len();
 
         while ip < len {
@@ -650,7 +668,7 @@ impl VM {
                                     let snapshot = items.borrow().clone();
                                     let mut mapped = Vec::with_capacity(snapshot.len());
                                     for item in snapshot {
-                                        let value = self.call_lambda_value(root, index, &params, vec![item], depth)?;
+                                        let value = self.call_lambda_value(root, index, &params, vec![item], chunk_id)?;
                                         mapped.push(value);
                                     }
                                     Value::list(mapped)
@@ -663,7 +681,7 @@ impl VM {
                                     let snapshot = items.borrow().clone();
                                     let mut filtered = Vec::new();
                                     for item in snapshot {
-                                        match self.call_lambda_value(root, index, &params, vec![item.clone()], depth)? {
+                                        match self.call_lambda_value(root, index, &params, vec![item.clone()], chunk_id)? {
                                             Value::Bool(true) => filtered.push(item),
                                             Value::Bool(false) => {}
                                             _ => return Err("دالة الترشيح في رشّح يجب أن ترجع قيمة منطقية".into()),
@@ -679,7 +697,7 @@ impl VM {
                                     let snapshot = items.borrow().clone();
                                     let mut acc = args[0].clone();
                                     for item in snapshot {
-                                        acc = self.call_lambda_value(root, index, &params, vec![acc, item], depth)?;
+                                        acc = self.call_lambda_value(root, index, &params, vec![acc, item], chunk_id)?;
                                     }
                                     acc
                                 }
@@ -919,9 +937,21 @@ impl VM {
                                     scope.insert("هذا".to_string(), instance);
                                     self.locals.push(scope);
                                     let entry = root.functions[&key];
-                                    self.frames.push(Frame { return_ip: ip + 1, instance: None, caller_depth: depth });
-                                    ip = entry;
-                                    continue;
+                                    self.frames.push(Frame { return_ip: ip + 1, instance: None, caller_chunk: chunk_id });
+                                    self.next_body_id += 1;
+                                    let body_chunk = 1_000_000 + self.next_body_id;
+                                    self.run_from(root, root, depth, body_chunk, entry)?;
+                                    match self.after_block(chunk_id, &mut ip) {
+                                        BlockExit::Resumed => continue,
+                                        BlockExit::Unwind => return Ok(()),
+                                        BlockExit::Normal => {
+                                            self.frames.pop();
+                                            self.locals.pop();
+                                            self.stack.push(Value::Null);
+                                            ip += 1;
+                                            continue;
+                                        }
+                                    }
                                 }
                                 None => return Err(format!("الطريقة '{}' غير معروفة في الصنف '{}'", name, class_name)),
                             }
@@ -938,9 +968,21 @@ impl VM {
                     }
                     args.reverse();
                     if let Some(&entry) = root.functions.get(name.as_str()) {
-                        self.call_user(root, name, entry, ip + 1, args, depth)?;
-                        ip = entry;
-                        continue;
+                        self.call_user(root, name, entry, ip + 1, args, chunk_id)?;
+                        self.next_body_id += 1;
+                        let body_chunk = 1_000_000 + self.next_body_id;
+                        self.run_from(root, root, depth, body_chunk, entry)?;
+                        match self.after_block(chunk_id, &mut ip) {
+                            BlockExit::Resumed => continue,
+                            BlockExit::Unwind => return Ok(()),
+                            BlockExit::Normal => {
+                                self.frames.pop();
+                                self.locals.pop();
+                                self.stack.push(Value::Null);
+                                ip += 1;
+                                continue;
+                            }
+                        }
                     }
                     if let Some(Value::LambdaRef(index)) = self.lookup_var(name.as_str()) {
                         let params = root.block_params.get(index).cloned().unwrap_or_default();
@@ -954,9 +996,9 @@ impl VM {
                             scope.insert(param.clone(), value);
                         }
                         self.locals.push(scope);
-                        self.frames.push(Frame { return_ip: ip + 1, instance: None, caller_depth: depth });
-                        self.run_block(root, index, depth + 1)?;
-                        match self.after_block(depth, &mut ip) {
+                        self.frames.push(Frame { return_ip: ip + 1, instance: None, caller_chunk: chunk_id });
+                        self.run_block(root, index, depth + 1, chunk_id)?;
+                        match self.after_block(chunk_id, &mut ip) {
                             BlockExit::Resumed => continue,
                             BlockExit::Unwind => return Ok(()),
                             BlockExit::Normal => {
@@ -1005,9 +1047,21 @@ impl VM {
                                 scope.insert("هذا".to_string(), instance.clone());
                                 self.locals.push(scope);
                                 let entry = root.functions[&key];
-                                self.frames.push(Frame { return_ip: ip + 1, instance: Some(instance), caller_depth: depth });
-                                ip = entry;
-                                continue;
+                                self.frames.push(Frame { return_ip: ip + 1, instance: Some(instance), caller_chunk: chunk_id });
+                                self.next_body_id += 1;
+                                let body_chunk = 1_000_000 + self.next_body_id;
+                                self.run_from(root, root, depth, body_chunk, entry)?;
+                                match self.after_block(chunk_id, &mut ip) {
+                                    BlockExit::Resumed => continue,
+                                    BlockExit::Unwind => return Ok(()),
+                                    BlockExit::Normal => {
+                                        self.frames.pop();
+                                        self.locals.pop();
+                                        self.stack.push(Value::Null);
+                                        ip += 1;
+                                        continue;
+                                    }
+                                }
                             }
                             None => {
                                 self.stack.push(instance);
@@ -1135,19 +1189,40 @@ impl VM {
                     return Err(value.to_string());
                 }
                 OpCode::RunBlock(index) => {
-                    self.run_block(root, *index, depth + 1)?;
-                    match self.after_block(depth, &mut ip) {
+                    self.run_block(root, *index, depth + 1, chunk_id)?;
+                    match self.after_block(chunk_id, &mut ip) {
                         BlockExit::Resumed => continue,
                         BlockExit::Unwind => return Ok(()),
                         BlockExit::Normal => {}
                     }
                 }
+                OpCode::BreakSignal => {
+                    self.loop_signal = Some(LoopSignal::Break);
+                    return Ok(());
+                }
+                OpCode::ContinueSignal => {
+                    self.loop_signal = Some(LoopSignal::Continue);
+                    return Ok(());
+                }
+                OpCode::LoopSignalJump(start, end) => {
+                    match self.loop_signal.take() {
+                        Some(LoopSignal::Break) => {
+                            ip = *end;
+                            continue;
+                        }
+                        Some(LoopSignal::Continue) => {
+                            ip = *start;
+                            continue;
+                        }
+                        None => {}
+                    }
+                }
                 OpCode::TryCatch(try_idx, catch_idx, fin_idx, catch_var) => {
                     let mut pending: Option<String> = None;
-                    match self.run_block(root, *try_idx, depth + 1) {
+                    match self.run_block(root, *try_idx, depth + 1, chunk_id) {
                         Ok(()) => {}
                         Err(error) => {
-                            if self.pending_return.is_some() {
+                            if self.pending_return.is_some() || self.loop_signal.is_some() {
                                 pending = Some(error);
                             } else {
                                 match catch_idx {
@@ -1155,7 +1230,7 @@ impl VM {
                                         if let Some(name) = catch_var {
                                             self.define_var(name, Value::Text(error));
                                         }
-                                        if let Err(inner) = self.run_block(root, *index, depth + 1) {
+                                        if let Err(inner) = self.run_block(root, *index, depth + 1, chunk_id) {
                                             pending = Some(inner);
                                         }
                                     }
@@ -1165,14 +1240,14 @@ impl VM {
                         }
                     }
                     if let Some(index) = fin_idx {
-                        if let Err(inner) = self.run_block(root, *index, depth + 1) {
+                        if let Err(inner) = self.run_block(root, *index, depth + 1, chunk_id) {
                             pending = Some(inner);
                         }
                     }
                     if let Some(error) = pending {
                         return Err(error);
                     }
-                    match self.after_block(depth, &mut ip) {
+                    match self.after_block(chunk_id, &mut ip) {
                         BlockExit::Resumed => continue,
                         BlockExit::Unwind => return Ok(()),
                         BlockExit::Normal => {}
@@ -1188,7 +1263,7 @@ impl VM {
                 OpCode::Return => {
                     let val = self.stack.pop().unwrap_or(Value::Null);
                     match self.frames.last() {
-                        Some(frame) if frame.caller_depth == depth => {
+                        Some(frame) if frame.caller_chunk == chunk_id => {
                             let frame = self.frames.pop().unwrap();
                             self.locals.pop();
                             ip = frame.return_ip;
@@ -1217,18 +1292,18 @@ impl VM {
     }
 
     /// ينفّذ كتلة فرعية محفوظة في الكتلة الأم.
-    fn run_block(&mut self, root: &Chunk, index: usize, depth: usize) -> Result<(), String> {
+    fn run_block(&mut self, root: &Chunk, index: usize, depth: usize, _caller_chunk: usize) -> Result<(), String> {
         let block = root.blocks[index].clone();
-        self.run(&block, root, depth)
+        self.run(&block, root, depth, index + 1)
     }
 
     /// بعد تنفيذ كتلة فرعية: هل هناك عودة معلّقة تخص هذه الكتلة أو كتلة أعلى؟
-    fn after_block(&mut self, depth: usize, ip: &mut usize) -> BlockExit {
+    fn after_block(&mut self, chunk_id: usize, ip: &mut usize) -> BlockExit {
         if self.pending_return.is_none() {
             return BlockExit::Normal;
         }
         if let Some(frame) = self.frames.last() {
-            if frame.caller_depth == depth {
+            if frame.caller_chunk == chunk_id {
                 let frame = self.frames.pop().unwrap();
                 self.locals.pop();
                 let value = self.pending_return.take().unwrap_or(Value::Null);
@@ -1242,7 +1317,7 @@ impl VM {
 
     /// يجهّز إطار استدعاء لدالة معرّفة في البرنامج: يربط الوسائط بأسمائها
     /// بعد حفظ قيمها السابقة، حتى تعمل الاستدعاءات المتداخلة والتكرار الذاتي.
-    fn call_user(&mut self, chunk: &Chunk, name: &str, _entry: usize, return_ip: usize, args: Vec<Value>, depth: usize) -> Result<(), String> {
+    fn call_user(&mut self, chunk: &Chunk, name: &str, _entry: usize, return_ip: usize, args: Vec<Value>, chunk_id: usize) -> Result<(), String> {
         if self.frames.len() >= MAX_CALL_DEPTH {
             return Err(format!("تجاوز عمق الاستدعاء المسموح ({}) في الدالة '{}'", MAX_CALL_DEPTH, name));
         }
@@ -1264,12 +1339,12 @@ impl VM {
             scope.insert(vararg_name, Value::list(rest));
         }
         self.locals.push(scope);
-        self.frames.push(Frame { return_ip, instance: None, caller_depth: depth });
+        self.frames.push(Frame { return_ip, instance: None, caller_chunk: chunk_id });
         Ok(())
     }
 
     /// ينفّذ دالة مجهولة محفوظة في الكتلة الأم ويعيد قيمتها
-    fn call_lambda_value(&mut self, root: &Chunk, index: usize, params: &[String], args: Vec<Value>, depth: usize) -> Result<Value, String> {
+    fn call_lambda_value(&mut self, root: &Chunk, index: usize, params: &[String], args: Vec<Value>, chunk_id: usize) -> Result<Value, String> {
         if args.len() > params.len() {
             return Err(format!("الدالة المجهولة تقبل {} وسيطاً على الأكثر، ووصلها {}", params.len(), args.len()));
         }
@@ -1281,8 +1356,8 @@ impl VM {
             scope.insert(param.clone(), args.get(position).cloned().unwrap_or(Value::Null));
         }
         self.locals.push(scope);
-        self.frames.push(Frame { return_ip: usize::MAX, instance: None, caller_depth: depth });
-        let result = self.run_block(root, index, depth + 1);
+        self.frames.push(Frame { return_ip: usize::MAX, instance: None, caller_chunk: chunk_id });
+        let result = self.run_block(root, index, 0, chunk_id);
         self.frames.pop();
         self.locals.pop();
         result?;
@@ -1423,6 +1498,8 @@ pub struct Compiler {
     loop_stack: Vec<LoopInfo>,
     /// مجلد الأساس لحل الاستيرادات النسبية
     base_dir: Option<std::path::PathBuf>,
+    /// هل نترجم كتلة فرعية الآن؟ (توقف و تابع يصيران إشارة تُستهلك في الكتلة الأم)
+    in_nested_block: bool,
     /// عمق أجسام الدوال: داخل دالة تُعرَّف المتغيرات محلياً لا عامة
     fn_depth: usize,
 }
@@ -1434,12 +1511,24 @@ impl Compiler {
             loop_stack: Vec::new(),
             fn_depth: 0,
             base_dir,
+            in_nested_block: false,
         };
         for stmt in statements {
             compiler.compile_stmt(stmt)?;
         }
         compiler.chunk.emit(OpCode::Return, 0);
         Ok(compiler.chunk)
+    }
+
+    /// بعد كتلة داخلية: يستدعي الحلقة المحيطة إن وصلت إشارة توقف أو متابعة
+    fn emit_loop_signal_consumer(&mut self) {
+        if let Some(info) = self.loop_stack.last() {
+            let start = info.start_ip;
+            let placeholder = self.chunk.emit(OpCode::LoopSignalJump(start, 0), 0);
+            if let Some(info) = self.loop_stack.last_mut() {
+                info.break_jumps.push(placeholder);
+            }
+        }
     }
 
     /// يعرّف متغيراً في النطاق المناسب: محلي داخل جسم دالة، عام في المستوى الأعلى
@@ -1568,6 +1657,9 @@ impl Compiler {
                 if let Some(info) = self.loop_stack.last_mut() {
                     let jmp = self.chunk.emit(OpCode::Jump(0), 0);
                     info.break_jumps.push(jmp);
+                } else if self.in_nested_block {
+                    // توقف داخل كتلة فرعية: إشارة تستهلكها الحلقة في الكتلة الأم
+                    self.chunk.emit(OpCode::BreakSignal, 0);
                 } else {
                     return Err("أمر 'توقف' (break) مسموح به فقط داخل حلقات التكرار".into());
                 }
@@ -1575,6 +1667,8 @@ impl Compiler {
             Stmt::Continue => {
                 if let Some(info) = self.loop_stack.last() {
                     self.chunk.emit(OpCode::Jump(info.start_ip), 0);
+                } else if self.in_nested_block {
+                    self.chunk.emit(OpCode::ContinueSignal, 0);
                 } else {
                     return Err("أمر 'تابع' (continue) مسموح به فقط داخل حلقات التكرار".into());
                 }
@@ -1725,6 +1819,7 @@ impl Compiler {
                 }
                 let index = self.compile_sub(body)?;
                 self.chunk.emit(OpCode::RunBlock(index), 0);
+                self.emit_loop_signal_consumer();
             }
             Stmt::TryCatch { try_body, catch_var, catch_body, finally_body } => {
                 let try_idx = self.compile_sub(try_body)?;
@@ -1734,6 +1829,7 @@ impl Compiler {
                     _ => None,
                 };
                 self.chunk.emit(OpCode::TryCatch(try_idx, catch_idx, fin_idx, catch_var.clone()), 0);
+                self.emit_loop_signal_consumer();
             }
             Stmt::Import(name) => {
                 // نضيف تعريفات الوحدة إلى نفس الكتلة: وحدات مدمجة من المصدر، أو ملف مصدري.
@@ -1776,6 +1872,8 @@ impl Compiler {
     fn compile_sub_with_params(&mut self, statements: &[Stmt], params: Vec<String>) -> Result<usize, String> {
         let outer = std::mem::take(&mut self.chunk);
         self.chunk = Chunk::new();
+        let outer_loops = std::mem::take(&mut self.loop_stack);
+        let outer_nested = std::mem::replace(&mut self.in_nested_block, true);
         let mut outcome = Ok(());
         for statement in statements {
             if let Err(error) = self.compile_stmt(statement) {
@@ -1783,6 +1881,8 @@ impl Compiler {
                 break;
             }
         }
+        self.loop_stack = outer_loops;
+        self.in_nested_block = outer_nested;
         let inner = std::mem::replace(&mut self.chunk, outer);
         outcome?;
         self.chunk.blocks.push(inner);

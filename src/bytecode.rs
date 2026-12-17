@@ -65,6 +65,12 @@ pub enum OpCode {
     TryCatch(usize, Option<usize>, Option<usize>, Option<String>),
     /// تنفيذ كتلة فرعية (تستخدمها جملة استخدم)
     RunBlock(usize),
+    /// إشارة توقف من كتلة داخلية (توقف)
+    BreakSignal,
+    /// إشارة متابعة من كتلة داخلية (تابع)
+    ContinueSignal,
+    /// استهلاك إشارة التوقف أو المتابعة عند حدود حلقة: (بداية الحلقة، نهايتها)
+    LoopSignalJump(usize, usize),
     /// رفع خطأ بقيمة (جملة ارمِ)
     Throw,
 
@@ -131,6 +137,9 @@ impl Chunk {
     pub fn patch_jump(&mut self, jump_index: usize, target: usize) {
         match &mut self.instructions[jump_index] {
             OpCode::Jump(dest) | OpCode::JumpIfFalse(dest) | OpCode::IterNext(_, dest) => {
+                *dest = target;
+            }
+            OpCode::LoopSignalJump(_, dest) => {
                 *dest = target;
             }
             _ => panic!("محاولة تعديل قفزة غير صحيحة في البايت كود"),

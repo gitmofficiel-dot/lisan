@@ -19,6 +19,8 @@ pub struct VM {
     loop_signal: Option<LoopSignal>,
     /// عدّاد معرّفات تنفيذ أجسام الدوال (تُميّز كل استدعاء عن المستوى الأعلى)
     next_body_id: usize,
+    /// عدّاد معرّفات الكتل الفرعية (فريد لكل تنفيذ)
+    next_block_id: usize,
 }
 
 /// إشارة تحكم قادمة من كتلة داخلية إلى الحلقة التي تحتويها
@@ -61,6 +63,7 @@ impl Default for VM {
             pending_return: None,
             loop_signal: None,
             next_body_id: 0,
+            next_block_id: 0,
         }
     }
 }
@@ -961,6 +964,22 @@ impl VM {
                     self.stack.push(res);
                 }
 
+                OpCode::MakeClosure(index) => {
+                    let mut captured: Vec<(String, Value)> = Vec::new();
+                    for scope in &self.locals {
+                        for (key, value) in scope.iter() {
+                            captured.push((key.clone(), value.clone()));
+                        }
+                    }
+                    let fields = vec![
+                        ("فهرس".to_string(), Value::Number(*index as f64)),
+                        ("مغلق".to_string(), Value::map(captured)),
+                    ];
+                    self.stack.push(Value::Instance {
+                        class_name: "@دالة".to_string(),
+                        fields: std::rc::Rc::new(std::cell::RefCell::new(fields)),
+                    });
+                }
                 OpCode::CallBuiltin(name, arg_count) => {
                     let mut args = Vec::with_capacity(*arg_count);
                     for _ in 0..*arg_count {
@@ -984,6 +1003,34 @@ impl VM {
                             }
                         }
                     }
+                    if let Some(Value::Instance { class_name, fields }) = self.lookup_var(name.as_str()) {
+                        if class_name == "@دالة" {
+                            let borrowed = fields.borrow();
+                            let index = borrowed.iter().find(|(k, _)| k == "فهرس").and_then(|(_, v)| match v {
+                                Value::Number(n) => Some(*n as usize),
+                                _ => None,
+                            });
+                            let captured: Vec<(String, Value)> = borrowed
+                                .iter()
+                                .find(|(k, _)| k == "مغلق")
+                                .map(|(_, v)| match v {
+                                    Value::Map(pairs) => pairs.borrow().clone(),
+                                    _ => Vec::new(),
+                                })
+                                .unwrap_or_default();
+                            drop(borrowed);
+                            if let Some(index) = index {
+                                let params = root.block_params.get(index).cloned().unwrap_or_default();
+                                if args.len() > params.len() {
+                                    return Err(format!("الدالة المجهولة تقبل {} وسيطاً على الأكثر، ووصلها {}", params.len(), args.len()));
+                                }
+                                let value = self.call_closure(root, index, &params, captured, args, chunk_id)?;
+                                self.stack.push(value);
+                                ip += 1;
+                                continue;
+                            }
+                        }
+                    }
                     if let Some(Value::LambdaRef(index)) = self.lookup_var(name.as_str()) {
                         let params = root.block_params.get(index).cloned().unwrap_or_default();
                         if args.len() > params.len() {
@@ -997,7 +1044,7 @@ impl VM {
                         }
                         self.locals.push(scope);
                         self.frames.push(Frame { return_ip: ip + 1, instance: None, caller_chunk: chunk_id });
-                        self.run_block(root, index, depth + 1, chunk_id)?;
+                        self.run_block(root, root, index, depth + 1, chunk_id)?;
                         match self.after_block(chunk_id, &mut ip) {
                             BlockExit::Resumed => continue,
                             BlockExit::Unwind => return Ok(()),
@@ -1082,6 +1129,7 @@ impl VM {
                         },
                         "نوع" if args.len() == 1 => match &args[0] {
                             Value::LambdaRef(_) => Value::Text("دالة".into()),
+                            Value::Instance { class_name, .. } if class_name == "@دالة" => Value::Text("دالة".into()),
                             Value::Number(_) => Value::Text("رقم".into()),
                             Value::Text(_) => Value::Text("نص".into()),
                             Value::Bool(_) => Value::Text("منطقي".into()),
@@ -1189,7 +1237,7 @@ impl VM {
                     return Err(value.to_string());
                 }
                 OpCode::RunBlock(index) => {
-                    self.run_block(root, *index, depth + 1, chunk_id)?;
+                    self.run_block(chunk, root, *index, depth + 1, chunk_id)?;
                     match self.after_block(chunk_id, &mut ip) {
                         BlockExit::Resumed => continue,
                         BlockExit::Unwind => return Ok(()),
@@ -1219,10 +1267,15 @@ impl VM {
                 }
                 OpCode::TryCatch(try_idx, catch_idx, fin_idx, catch_var) => {
                     let mut pending: Option<String> = None;
-                    match self.run_block(root, *try_idx, depth + 1, chunk_id) {
+                    let frames_mark = self.frames.len();
+                    let locals_mark = self.locals.len();
+                    match self.run_block(chunk, root, *try_idx, depth + 1, chunk_id) {
                         Ok(()) => {}
                         Err(error) => {
-                            if self.pending_return.is_some() || self.loop_signal.is_some() {
+                            self.frames.truncate(frames_mark);
+                            self.locals.truncate(locals_mark);
+                            self.pending_return = None;
+                            if self.loop_signal.is_some() {
                                 pending = Some(error);
                             } else {
                                 match catch_idx {
@@ -1230,7 +1283,7 @@ impl VM {
                                         if let Some(name) = catch_var {
                                             self.define_var(name, Value::Text(error));
                                         }
-                                        if let Err(inner) = self.run_block(root, *index, depth + 1, chunk_id) {
+                                        if let Err(inner) = self.run_block(chunk, root, *index, depth + 1, chunk_id) {
                                             pending = Some(inner);
                                         }
                                     }
@@ -1240,7 +1293,7 @@ impl VM {
                         }
                     }
                     if let Some(index) = fin_idx {
-                        if let Err(inner) = self.run_block(root, *index, depth + 1, chunk_id) {
+                        if let Err(inner) = self.run_block(chunk, root, *index, depth + 1, chunk_id) {
                             pending = Some(inner);
                         }
                     }
@@ -1292,9 +1345,11 @@ impl VM {
     }
 
     /// ينفّذ كتلة فرعية محفوظة في الكتلة الأم.
-    fn run_block(&mut self, root: &Chunk, index: usize, depth: usize, _caller_chunk: usize) -> Result<(), String> {
-        let block = root.blocks[index].clone();
-        self.run(&block, root, depth, index + 1)
+    fn run_block(&mut self, owner: &Chunk, root: &Chunk, index: usize, depth: usize, _caller_chunk: usize) -> Result<(), String> {
+        let block = owner.blocks[index].clone();
+        self.next_block_id += 1;
+        let block_id = 2_000_000 + self.next_block_id;
+        self.run(&block, root, depth, block_id)
     }
 
     /// بعد تنفيذ كتلة فرعية: هل هناك عودة معلّقة تخص هذه الكتلة أو كتلة أعلى؟
@@ -1357,7 +1412,28 @@ impl VM {
         }
         self.locals.push(scope);
         self.frames.push(Frame { return_ip: usize::MAX, instance: None, caller_chunk: chunk_id });
-        let result = self.run_block(root, index, 0, chunk_id);
+        let result = self.run_block(root, root, index, 0, chunk_id);
+        self.frames.pop();
+        self.locals.pop();
+        result?;
+        Ok(self.pending_return.take().unwrap_or(Value::Null))
+    }
+
+    /// ينفّذ دالة مغلقة: يبدأ بمتغيراتها الملتقطة ثم وسائطها
+    fn call_closure(&mut self, root: &Chunk, index: usize, params: &[String], captured: Vec<(String, Value)>, args: Vec<Value>, chunk_id: usize) -> Result<Value, String> {
+        if self.frames.len() >= MAX_CALL_DEPTH {
+            return Err(format!("تجاوز عمق الاستدعاء المسموح ({}) في دالة مغلقة", MAX_CALL_DEPTH));
+        }
+        let mut scope: HashMap<String, Value> = HashMap::with_capacity(captured.len() + params.len());
+        for (key, value) in captured {
+            scope.insert(key, value);
+        }
+        for (position, param) in params.iter().enumerate() {
+            scope.insert(param.clone(), args.get(position).cloned().unwrap_or(Value::Null));
+        }
+        self.locals.push(scope);
+        self.frames.push(Frame { return_ip: usize::MAX, instance: None, caller_chunk: chunk_id });
+        let result = self.run_block(root, root, index, 0, chunk_id);
         self.frames.pop();
         self.locals.pop();
         result?;
@@ -1435,6 +1511,7 @@ fn type_name(value: &Value) -> &'static str {
         Value::Set(_) => "مجموعة",
         Value::Instance { .. } => "كائن",
         Value::Lambda { .. } | Value::LambdaRef(_) => "دالة",
+        Value::Instance { class_name, .. } if class_name == "@دالة" => "دالة",
         Value::Module { .. } => "وحدة",
     }
 }
@@ -2068,8 +2145,12 @@ impl Compiler {
                 let compiled = self.compile_sub_with_params(body, params.clone());
                 self.fn_depth -= 1;
                 let index = compiled?;
-                let idx = self.chunk.add_constant(Value::LambdaRef(index));
-                self.chunk.emit(OpCode::Constant(idx), 0);
+                if self.fn_depth > 0 {
+                    self.chunk.emit(OpCode::MakeClosure(index), 0);
+                } else {
+                    let idx = self.chunk.add_constant(Value::LambdaRef(index));
+                    self.chunk.emit(OpCode::Constant(idx), 0);
+                }
             }
             Expr::AssignUnpack(..) => {
                 return Err("فك التعبئة غير مسموح كتعبير مستقل داخل تعبير آخر".into());

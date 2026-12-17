@@ -76,6 +76,8 @@ pub enum OpCode {
 
     /// استدعاء الدوال والدوال المدمجة
     CallBuiltin(String, usize),
+    /// إنشاء دالة مغلقة تلتقط المتغيرات المحلية الحالية (فهرس جسمها في الكتلة الأم)
+    MakeClosure(usize),
     Print,
     Pop,
     Return,

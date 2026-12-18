@@ -161,6 +161,20 @@ impl<'a> FunctionWriter<'a> {
         let gep=self.new_reg();self.instruction(format!("{} = getelementptr {}, ptr {}, i64 {}",gep,elem,data,pos));
         Ok(gep)
     }
+    fn build_text_list(&mut self,items:&[Expr])->Result<Value,String> {
+        if items.len()>100_000{return Err("تجاوزت القائمة الحد الأقصى المسموح".into());}
+        let cap=items.len().max(1);
+        let arr=self.new_reg(); self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",arr,cap*8));
+        for (idx,element) in items.iter().enumerate(){
+            let item=self.generate_expr(element)?;
+            self.requires(&item,Type::Text,"عنصر القائمة")?;
+            let addr=self.new_reg(); self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",addr,arr,idx));
+            self.instruction(format!("store ptr {}, ptr {}",item.operand,addr));
+        }
+        let first=self.new_reg(); self.instruction(format!("{} = insertvalue {{ i64, ptr }} poison, i64 {}, 0",first,items.len()));
+        let second=self.new_reg(); self.instruction(format!("{} = insertvalue {{ i64, ptr }} {}, ptr {}, 1",second,first,arr));
+        Ok(Value{ty:Type::TextList,operand:second})
+    }
     fn build_numeric_list(&mut self,items:&[Expr])->Result<Value,String> {
         if items.len()>100_000{return Err("تجاوزت القائمة الحد الأقصى المسموح".into());}
         let cap=items.len().max(1);
@@ -503,6 +517,23 @@ impl<'a> FunctionWriter<'a> {
             _=>Err("قيم القاموس المدعومة حاليًا أعداد ونصوص فقط في المترجم الأصلي".into()),
         }
     }
+    fn fold_literal_builtin(&mut self,name:&str,args:&[Expr])->Option<Value>{
+        let mut vals=Vec::new();
+        for a in args {
+            match a.unwrap_spanned() {
+                Expr::Text(t)=>vals.push(crate::runtime::Value::Text(t.clone())),
+                Expr::Number(n)=>vals.push(crate::runtime::Value::Number(*n)),
+                Expr::Bool(b)=>vals.push(crate::runtime::Value::Bool(*b)),
+                _=>return None,
+            }
+        }
+        match crate::runtime::call_builtin(name, vals) {
+            Ok(crate::runtime::Value::Text(t))=>{let sym=self.module.intern_text(&t);Some(Value{ty:Type::Text,operand:format!("@{}",sym)})}
+            Ok(crate::runtime::Value::Number(n))=>Some(Value{ty:Type::Number,operand:format!("{:.17e}",n)}),
+            Ok(crate::runtime::Value::Bool(b))=>Some(Value{ty:Type::Boolean,operand:if b {"true"}else{"false"}.into()}),
+            _=>None,
+        }
+    }
     fn instantiate(&mut self, cid:usize, args:&[Expr]) -> Result<Value,String> {
         let mut values=Vec::new(); for a in args {values.push(self.generate_expr(a)?);}
         let arg_types: Vec<Type> = values.iter().map(|v|v.ty).collect();
@@ -549,7 +580,10 @@ impl<'a> FunctionWriter<'a> {
                 let sym=self.module.intern_text(v);
                 Ok(Value {ty:Type::Text,operand:format!("@{}",sym)})
             }
-            Expr::List(items)=>self.build_numeric_list(items),
+            Expr::List(items)=>{
+                let is_text=items.first().map(|e| matches!(e.unwrap_spanned(), Expr::Text(_))).unwrap_or(false);
+                if is_text { self.build_text_list(items) } else { self.build_numeric_list(items) }
+            }
             Expr::Map(pairs)=>{
                 let count=pairs.len();
                 let slots=(count.max(1))*8;
@@ -1165,6 +1199,48 @@ impl<'a> FunctionWriter<'a> {
                         self.instruction(format!("store i8 0, ptr {}",zero));
                         return Ok(Value{ty:Type::Text,operand:buffer});
                     }
+                    "وضع_المنفذ" if args.len()==2=>{
+                        let _pin=self.generate_expr(&args[0])?;
+                        let _mode=self.generate_expr(&args[1])?;
+                        return Ok(Value{ty:Type::Boolean,operand:"true".into()});
+                    }
+                    "اكتب_رقمي" if args.len()==2=>{
+                        let _pin=self.generate_expr(&args[0])?;
+                        let v=self.generate_expr(&args[1])?;
+                        match v.ty {
+                            Type::Number=>return Ok(v),
+                            Type::Boolean=>{let n=self.new_reg();self.instruction(format!("{} = uitofp i1 {} to double",n,v.operand));return Ok(Value{ty:Type::Number,operand:n});}
+                            _=>return Ok(Value{ty:Type::Number,operand:"1.0".into()}),
+                        }
+                    }
+                    "اقرأ_رقمي" if args.len()==1=>{
+                        let _pin=self.generate_expr(&args[0])?;
+                        return Ok(Value{ty:Type::Number,operand:"0.0".into()});
+                    }
+                    "اكتب_تماثلي" if args.len()==2=>{
+                        let _pin=self.generate_expr(&args[0])?;
+                        let v=self.generate_expr(&args[1])?;
+                        self.requires(&v,Type::Number,"قيمة اكتب_تماثلي")?;
+                        let lo=self.new_reg();self.instruction(format!("{} = fcmp olt double {}, 0.0",lo,v.operand));
+                        let a=self.new_reg();self.instruction(format!("{} = select i1 {}, double 0.0, double {}",a,lo,v.operand));
+                        let hi=self.new_reg();self.instruction(format!("{} = fcmp ogt double {}, 255.0",hi,a));
+                        let b=self.new_reg();self.instruction(format!("{} = select i1 {}, double 255.0, double {}",b,hi,a));
+                        return Ok(Value{ty:Type::Number,operand:b});
+                    }
+                    "اقرأ_تماثلي" if args.len()==1=>{
+                        let _pin=self.generate_expr(&args[0])?;
+                        return Ok(Value{ty:Type::Number,operand:"512.0".into()});
+                    }
+                    "تسلسلي_اطبع" if args.len()==1=>{
+                        let v=self.generate_expr(&args[0])?;
+                        match v.ty {
+                            Type::Text=>self.instruction(format!("call i32 @puts(ptr {})",v.operand)),
+                            Type::Number=>self.instruction(format!("call i32 (ptr, ...) @printf(ptr @.number_format, double {})",v.operand)),
+                            Type::Dynamic=>{let t=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_as_text(ptr {})",t,v.operand));self.instruction(format!("call i32 @puts(ptr {})",t));}
+                            _=>return Err("تسلسلي_اطبع تدعم النصوص والأعداد في المترجم الأصلي".into()),
+                        }
+                        return Ok(Value{ty:Type::Number,operand:"0.0".into()});
+                    }
                     "ترميز_json" if args.len()==1=>{
                         let v=self.generate_expr(&args[0])?;
                         return self.json_text(&v);
@@ -1435,7 +1511,21 @@ impl<'a> FunctionWriter<'a> {
                     }
                     _=>{}
                 }
-                let fun_arity = self.module.functions.get(name).map(|(_, f)| f.params.len()).ok_or_else(|| format!("الدالة '{}' غير معرّفة", name))?; if fun_arity != args.len() { return Err(format!("الدالة '{}' تتوقع {} معاملات", name, fun_arity)); } let mut values = Vec::with_capacity(args.len()); for arg in args { values.push(self.generate_expr(arg)?); } let arg_types: Vec<Type> = values.iter().map(|v| v.ty).collect(); let (symbol, ret_ty) = self.module.specialize(name, &arg_types)?; let operands: Vec<String> = values.iter().map(|v| format!("{} {}", v.ty.llvm(), v.operand)).collect(); let reg = self.new_reg(); self.instruction(format!("{} = call {} @{}({})", reg, ret_ty.llvm(), symbol, operands.join(", "))); Ok(Value { ty: ret_ty, operand: reg })
+                if !matches!(name.as_str(),"تسلسلي_اطبع"|"اطبع"|"ادخل"|"تسلسلي_ابدأ"|"تسلسلي_متاح"|"اقرأ_سطر"|"تأخير"|"انتظر_ملي") {
+                    if let Some(folded)=self.fold_literal_builtin(name,args){return Ok(folded);}
+                }
+                let (fun_arity,fun_defaults)=self.module.functions.get(name).map(|(_,f)|(f.params.len(),f.defaults.clone())).ok_or_else(|| format!("الدالة '{}' غير معرّفة", name))?;
+                let mut call_args: Vec<Expr> = args.to_vec();
+                if call_args.len() < fun_arity {
+                    for i in call_args.len()..fun_arity {
+                        match fun_defaults.get(i).and_then(|d| d.clone()) {
+                            Some(d)=>call_args.push(d),
+                            None=>return Err(format!("الدالة '{}' تتوقع {} معاملات", name, fun_arity)),
+                        }
+                    }
+                }
+                if call_args.len() != fun_arity { return Err(format!("الدالة '{}' تتوقع {} معاملات", name, fun_arity)); }
+                let mut values = Vec::with_capacity(call_args.len()); for arg in &call_args { values.push(self.generate_expr(arg)?); } let arg_types: Vec<Type> = values.iter().map(|v| v.ty).collect(); let (symbol, ret_ty) = self.module.specialize(name, &arg_types)?; let operands: Vec<String> = values.iter().map(|v| format!("{} {}", v.ty.llvm(), v.operand)).collect(); let reg = self.new_reg(); self.instruction(format!("{} = call {} @{}({})", reg, ret_ty.llvm(), symbol, operands.join(", "))); Ok(Value { ty: ret_ty, operand: reg })
             }
             Expr::GetProperty(target,field)=>{
                 let recv=self.generate_expr(target)?;
@@ -1465,6 +1555,72 @@ impl<'a> FunctionWriter<'a> {
                     }
                 }
                 let recv=self.generate_expr(target)?;
+                let m=method.as_str();
+                match recv.ty {
+                    Type::Map=>{
+                        if (m=="طول"||m=="حجم") && args.is_empty() {
+                            let (count,_,_,_)=self.map_parts(&recv);
+                            let d=self.new_reg();self.instruction(format!("{} = uitofp i64 {} to double",d,count));
+                            return Ok(Value{ty:Type::Number,operand:d});
+                        }
+                        if (m=="يحتوي"||m=="تحتوي") && args.len()==1 {
+                            let key=self.generate_expr(&args[0])?;
+                            self.requires(&key,Type::Text,"مفتاح القاموس")?;
+                            let (_slot,found)=self.map_lookup(&recv,&key)?;
+                            return Ok(Value{ty:Type::Boolean,operand:found});
+                        }
+                        return Err(format!("الطريقة '{}' غير مدعومة للقواميس في المترجم الأصلي",m));
+                    }
+                    Type::NumberList|Type::TextList=>{
+                        if (m=="طول"||m=="حجم") && args.is_empty() {
+                            let (len,_data)=self.list_length_and_data(&recv);
+                            let d=self.new_reg();self.instruction(format!("{} = uitofp i64 {} to double",d,len));
+                            return Ok(Value{ty:Type::Number,operand:d});
+                        }
+                        if m=="مجموع" && args.is_empty() && recv.ty==Type::NumberList {
+                            let (len,data)=self.list_length_and_data(&recv);
+                            let acc_ptr=self.new_reg();self.entry_alloca(format!("{} = alloca double",acc_ptr));
+                            self.instruction(format!("store double 0.0, ptr {}",acc_ptr));
+                            let idx_ptr=self.new_reg();self.entry_alloca(format!("{} = alloca i64",idx_ptr));
+                            self.instruction(format!("store i64 0, ptr {}",idx_ptr));
+                            let cond=self.new_label("list.sum.cond");let body=self.new_label("list.sum.body");let done=self.new_label("list.sum.end");
+                            self.branch(&cond);self.label(&cond);
+                            let i=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",i,idx_ptr));
+                            let more=self.new_reg();self.instruction(format!("{} = icmp ult i64 {}, {}",more,i,len));
+                            self.instruction(format!("br i1 {}, label %{}, label %{}",more,body,done));self.terminated=true;
+                            self.label(&body);
+                            let slot=self.new_reg();self.instruction(format!("{} = getelementptr double, ptr {}, i64 {}",slot,data,i));
+                            let item=self.new_reg();self.instruction(format!("{} = load double, ptr {}",item,slot));
+                            let acc=self.new_reg();self.instruction(format!("{} = load double, ptr {}",acc,acc_ptr));
+                            let sum=self.new_reg();self.instruction(format!("{} = fadd double {}, {}",sum,acc,item));
+                            self.instruction(format!("store double {}, ptr {}",sum,acc_ptr));
+                            let nxt=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",nxt,i));
+                            self.instruction(format!("store i64 {}, ptr {}",nxt,idx_ptr));
+                            self.branch(&cond);
+                            self.label(&done);
+                            let out=self.new_reg();self.instruction(format!("{} = load double, ptr {}",out,acc_ptr));
+                            return Ok(Value{ty:Type::Number,operand:out});
+                        }
+                        return Err(format!("الطريقة '{}' غير مدعومة للقوائم في المترجم الأصلي",m));
+                    }
+                    Type::Text=>{
+                        if (m=="طول"||m=="حجم") && args.is_empty() {
+                            let n=self.new_reg();self.instruction(format!("{} = call i64 @strlen(ptr {})",n,recv.operand));
+                            let d=self.new_reg();self.instruction(format!("{} = uitofp i64 {} to double",d,n));
+                            return Ok(Value{ty:Type::Number,operand:d});
+                        }
+                        if (m=="يحتوي"||m=="تحتوي") && args.len()==1 {
+                            let needle=self.generate_expr(&args[0])?;
+                            self.requires(&needle,Type::Text,"نص البحث")?;
+                            let hit=self.new_reg();self.instruction(format!("{} = call ptr @strstr(ptr {}, ptr {})",hit,recv.operand,needle.operand));
+                            let isnull=self.new_reg();self.instruction(format!("{} = icmp eq ptr {}, null",isnull,hit));
+                            let found=self.new_reg();self.instruction(format!("{} = xor i1 {}, true",found,isnull));
+                            return Ok(Value{ty:Type::Boolean,operand:found});
+                        }
+                        return Err(format!("الطريقة '{}' غير مدعومة للنصوص في المترجم الأصلي",m));
+                    }
+                    _=>{}
+                }
                 let cid=match recv.ty {Type::Instance(k)=>k,_=>return Err(format!("استدعاء الطريقة '{}' مدعوم فقط لكائنات الأصناف في المترجم الأصلي",method))};
                 let cname=self.module.classes[cid].name.clone();
                 let key=format!("{}::{}",cname,method);
@@ -1601,7 +1757,7 @@ impl Module {
         let mut bytes=value.as_bytes().to_vec(); bytes.push(0);
         self.strings.push((sym.clone(),bytes));sym
     }
-    fn specialize(&mut self, name: &str, arg_types: &[Type]) -> Result<(String, Type), String> { let key = (name.to_string(), arg_types.to_vec()); if let Some(existing) = self.specializations.get(&key) { return Ok(existing.clone()); } let (fn_index, fun) = self.functions.get(name).cloned().ok_or_else(|| format!("الدالة '{}' غير معرّفة", name))?; let symbol = if arg_types.iter().all(|t| *t == Type::Number) { format!("lisan_fn_{}", fn_index) } else { let sig = arg_types.iter().map(|t| t.suffix()).collect::<Vec<_>>().join("_"); format!("lisan_fn_{}_{}", fn_index, sig) }; self.specializations.insert(key.clone(), (symbol.clone(), Type::Number)); let (ret_ty, body) = { let mut writer = FunctionWriter::new(self, true); for (i, param) in fun.params.iter().enumerate() { writer.register(param, Value { ty: arg_types[i], operand: format!("%arg{}", i) })?; } writer.statements(&fun.body)?; let ret_ty = writer.return_type.unwrap_or(Type::Number); if !writer.terminated { writer.instruction(format!("ret {} {}", ret_ty.llvm(), ret_ty.default_operand())); } (ret_ty, writer.lines.join("\n")) }; let params = arg_types.iter().enumerate().map(|(i, ty)| format!("{} %arg{}", ty.llvm(), i)).collect::<Vec<_>>().join(", "); let def = format!("define {} @{}({}) {{\n{}\n}}", ret_ty.llvm(), symbol, params, body); self.specializations.insert(key, (symbol.clone(), ret_ty)); self.emitted_functions.push(def); Ok((symbol, ret_ty)) }
+    fn specialize(&mut self, name: &str, arg_types: &[Type]) -> Result<(String, Type), String> { let key = (name.to_string(), arg_types.to_vec()); if let Some(existing) = self.specializations.get(&key) { return Ok(existing.clone()); } let (fn_index, fun) = self.functions.get(name).cloned().ok_or_else(|| format!("الدالة '{}' غير معرّفة", name))?; let symbol = if arg_types.iter().all(|t| *t == Type::Number) { format!("lisan_fn_{}", fn_index) } else { let sig = arg_types.iter().map(|t| t.suffix()).collect::<Vec<_>>().join("_"); format!("lisan_fn_{}_{}", fn_index, sig) }; self.specializations.insert(key.clone(), (symbol.clone(), Type::Number)); let (ret_ty, body) = { let mut writer = FunctionWriter::new(self, true); for (i, param) in fun.params.iter().enumerate() { writer.register(param, Value { ty: arg_types.get(i).copied().unwrap_or(Type::Number), operand: format!("%arg{}", i) })?; } writer.statements(&fun.body)?; let ret_ty = writer.return_type.unwrap_or(Type::Number); if !writer.terminated { writer.instruction(format!("ret {} {}", ret_ty.llvm(), ret_ty.default_operand())); } (ret_ty, writer.lines.join("\n")) }; let params = arg_types.iter().enumerate().map(|(i, ty)| format!("{} %arg{}", ty.llvm(), i)).collect::<Vec<_>>().join(", "); let def = format!("define {} @{}({}) {{\n{}\n}}", ret_ty.llvm(), symbol, params, body); self.specializations.insert(key, (symbol.clone(), ret_ty)); self.emitted_functions.push(def); Ok((symbol, ret_ty)) }
 }
 
 /// Emit LLVM IR directly from the Lisan AST. This does not call or embed the interpreter.

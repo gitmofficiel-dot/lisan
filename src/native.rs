@@ -267,6 +267,71 @@ impl<'a> FunctionWriter<'a> {
             .map(|i| (i, self.module.classes[cid].fields[i].1))
             .ok_or_else(||format!("الحقل '{}' غير معروف في الصنف '{}'",field,self.module.classes[cid].name))
     }
+    fn map_to_text(&mut self, map:&Value) -> Result<Value,String> {
+        let (count,keys,values,_)=self.map_parts(map);
+        let open=self.module.intern_text("{");
+        let close=self.module.intern_text("}");
+        let sep=self.module.intern_text("، ");
+        let colon=self.module.intern_text(": ");
+        let total_ptr=self.new_reg();self.entry_alloca(format!("{} = alloca i64",total_ptr));
+        self.instruction(format!("store i64 3, ptr {}",total_ptr));
+        let idx_ptr=self.new_reg();self.entry_alloca(format!("{} = alloca i64",idx_ptr));
+        self.instruction(format!("store i64 0, ptr {}",idx_ptr));
+        let mcond=self.new_label("mtot.cond");let mbody=self.new_label("mtot.body");let mend=self.new_label("mtot.alloc");
+        self.branch(&mcond);self.label(&mcond);
+        let mi=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",mi,idx_ptr));
+        let mmore=self.new_reg();self.instruction(format!("{} = icmp ult i64 {}, {}",mmore,mi,count));
+        self.instruction(format!("br i1 {}, label %{}, label %{}",mmore,mbody,mend));self.terminated=true;
+        self.label(&mbody);
+        let kslot=self.new_reg();self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",kslot,keys,mi));
+        let kptr=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",kptr,kslot));
+        let klen=self.new_reg();self.instruction(format!("{} = call i64 @strlen(ptr {})",klen,kptr));
+        let vslot=self.new_reg();self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",vslot,values,mi));
+        let vptr=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",vptr,vslot));
+        let vtxt=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_as_text(ptr {})",vtxt,vptr));
+        let vlen=self.new_reg();self.instruction(format!("{} = call i64 @strlen(ptr {})",vlen,vtxt));
+        let acc=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",acc,total_ptr));
+        let sum1=self.new_reg();self.instruction(format!("{} = add i64 {}, {}",sum1,acc,klen));
+        let sum2=self.new_reg();self.instruction(format!("{} = add i64 {}, {}",sum2,sum1,vlen));
+        let sum3=self.new_reg();self.instruction(format!("{} = add i64 {}, 4",sum3,sum2));
+        self.instruction(format!("store i64 {}, ptr {}",sum3,total_ptr));
+        let mnext=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",mnext,mi));
+        self.instruction(format!("store i64 {}, ptr {}",mnext,idx_ptr));
+        self.branch(&mcond);
+        self.label(&mend);
+        let need=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",need,total_ptr));
+        let buffer=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",buffer,need));
+        self.instruction(format!("store i8 0, ptr {}",buffer));
+        let o=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr @{})",o,buffer,open));
+        self.instruction(format!("store i64 0, ptr {}",idx_ptr));
+        let fcond=self.new_label("mfill.cond");let fbody=self.new_label("mfill.body");let fend=self.new_label("mfill.end");
+        self.branch(&fcond);self.label(&fcond);
+        let fi=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",fi,idx_ptr));
+        let fmore=self.new_reg();self.instruction(format!("{} = icmp ult i64 {}, {}",fmore,fi,count));
+        self.instruction(format!("br i1 {}, label %{}, label %{}",fmore,fbody,fend));self.terminated=true;
+        self.label(&fbody);
+        let not_first=self.new_reg();self.instruction(format!("{} = icmp ugt i64 {}, 0",not_first,fi));
+        let sep_label=self.new_label("mfill.sep");let item_label=self.new_label("mfill.item");
+        self.instruction(format!("br i1 {}, label %{}, label %{}",not_first,sep_label,item_label));self.terminated=true;
+        self.label(&sep_label);
+        let s1=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr @{})",s1,buffer,sep));
+        self.branch(&item_label);
+        self.label(&item_label);
+        let k2slot=self.new_reg();self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",k2slot,keys,fi));
+        let k2=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",k2,k2slot));
+        let k2cat=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr {})",k2cat,buffer,k2));
+        let ccat=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr @{})",ccat,buffer,colon));
+        let v2slot=self.new_reg();self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",v2slot,values,fi));
+        let v2=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",v2,v2slot));
+        let v2txt=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_as_text(ptr {})",v2txt,v2));
+        let v2cat=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr {})",v2cat,buffer,v2txt));
+        let fnext=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",fnext,fi));
+        self.instruction(format!("store i64 {}, ptr {}",fnext,idx_ptr));
+        self.branch(&fcond);
+        self.label(&fend);
+        let last=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr @{})",last,buffer,close));
+        Ok(Value{ty:Type::Text,operand:buffer})
+    }
     fn list_to_text(&mut self, list:&Value) -> Result<Value,String> {
         let (count,data)=self.list_length_and_data(list);
         let is_text = list.ty==Type::TextList;
@@ -1055,6 +1120,34 @@ impl<'a> FunctionWriter<'a> {
                         self.instruction(format!("store i8 0, ptr {}",zero));
                         return Ok(Value{ty:Type::Text,operand:buffer});
                     }
+                    "مضروب" if args.len()==1=>{
+                        let n=self.generate_expr(&args[0])?;self.requires(&n,Type::Number,"مضروب")?;
+                        let whole=self.new_reg();self.instruction(format!("{} = call double @llvm.floor.f64(double {})",whole,n.operand));
+                        self.module.intrinsics.insert("floor".into());
+                        let integral=self.new_reg();self.instruction(format!("{} = fcmp oeq double {}, {}",integral,n.operand,whole));
+                        let positive=self.new_reg();self.instruction(format!("{} = fcmp oge double {}, 0.0",positive,n.operand));
+                        let ok=self.new_reg();self.instruction(format!("{} = and i1 {}, {}",ok,integral,positive));
+                        self.reject_unless(ok,"خطأ: مضروب تتطلب عددًا صحيحًا غير سالب");
+                        let acc=self.new_reg();self.entry_alloca(format!("{} = alloca double",acc));
+                        self.instruction(format!("store double 1.0, ptr {}",acc));
+                        let i=self.new_reg();self.entry_alloca(format!("{} = alloca double",i));
+                        self.instruction(format!("store double 2.0, ptr {}",i));
+                        let cond=self.new_label("fact.cond");let body=self.new_label("fact.body");let done=self.new_label("fact.end");
+                        self.branch(&cond);self.label(&cond);
+                        let cur=self.new_reg();self.instruction(format!("{} = load double, ptr {}",cur,i));
+                        let test=self.new_reg();self.instruction(format!("{} = fcmp ole double {}, {}",test,cur,n.operand));
+                        self.instruction(format!("br i1 {}, label %{}, label %{}",test,body,done));self.terminated=true;
+                        self.label(&body);
+                        let accv=self.new_reg();self.instruction(format!("{} = load double, ptr {}",accv,acc));
+                        let prod=self.new_reg();self.instruction(format!("{} = fmul double {}, {}",prod,accv,cur));
+                        self.instruction(format!("store double {}, ptr {}",prod,acc));
+                        let nxt=self.new_reg();self.instruction(format!("{} = fadd double {}, 1.0",nxt,cur));
+                        self.instruction(format!("store double {}, ptr {}",nxt,i));
+                        self.branch(&cond);
+                        self.label(&done);
+                        let out=self.new_reg();self.instruction(format!("{} = load double, ptr {}",out,acc));
+                        return Ok(Value{ty:Type::Number,operand:out});
+                    }
                     "وقت_دقيق_ملي"|"time_ms" if args.is_empty()=>{
                         let tv=self.new_reg();self.entry_alloca(format!("{} = alloca {{ i64, i64 }}",tv));
                         let rc=self.new_reg();self.instruction(format!("{} = call i32 @gettimeofday(ptr {}, ptr null)",rc,tv));
@@ -1316,6 +1409,12 @@ impl<'a> FunctionWriter<'a> {
                 Ok(val)
             }
             Expr::MethodCall(target,method,args)=>{
+                if let Expr::Variable(n)=target.unwrap_spanned() {
+                    if self.module.module_aliases.contains(n) {
+                        let call=Expr::Call(method.clone(), args.to_vec());
+                        return self.generate_expr(&call);
+                    }
+                }
                 let recv=self.generate_expr(target)?;
                 let cid=match recv.ty {Type::Instance(k)=>k,_=>return Err(format!("استدعاء الطريقة '{}' مدعوم فقط لكائنات الأصناف في المترجم الأصلي",method))};
                 let cname=self.module.classes[cid].name.clone();
@@ -1349,7 +1448,10 @@ impl<'a> FunctionWriter<'a> {
                     Type::NumberList=>return Err("اطبع لا تدعم طباعة قائمة كاملة مباشرة؛ استخدم لكل".into()),
                     Type::TextList=>return Err("اطبع لا تدعم طباعة قائمة نصوص مباشرة؛ استخدم لكل".into()),
                     Type::Instance(_)=>return Err("اطبع لا تدعم طباعة كائن صنف مباشرة؛ اطبع أحد حقوله أو استخدم دالة".into()),
-                    Type::Map=>return Err("اطبع لا تدعم طباعة قاموس مباشرة؛ اطبع مفاتيحه أو قيمه".into()),
+                    Type::Map=>{
+                        let text=self.map_to_text(&value)?;
+                        self.instruction(format!("call i32 @puts(ptr {})",text.operand));
+                    }
                     Type::Dynamic=>{
                         let text=self.new_reg();
                         self.instruction(format!("{} = call ptr @lisan_value_as_text(ptr {})",text,value.operand));
@@ -1442,9 +1544,9 @@ impl<'a> FunctionWriter<'a> {
 }
 
 struct ClassInfo { name:String, fields:Vec<(String,Type)>, layout_done:bool, ctor:Option<Function> }
-struct Module { strings: Vec<(String,Vec<u8>)>, functions: HashMap<String, (usize, Function)>, specializations: HashMap<(String, Vec<Type>), (String, Type)>, emitted_functions: Vec<String>, needs_pow:bool, intrinsics:std::collections::HashSet<String>, classes: Vec<ClassInfo>, class_index: HashMap<String,usize>, type_defs: Vec<String> }
+struct Module { strings: Vec<(String,Vec<u8>)>, functions: HashMap<String, (usize, Function)>, specializations: HashMap<(String, Vec<Type>), (String, Type)>, emitted_functions: Vec<String>, needs_pow:bool, intrinsics:std::collections::HashSet<String>, classes: Vec<ClassInfo>, class_index: HashMap<String,usize>, type_defs: Vec<String>, module_aliases: std::collections::HashSet<String> }
 impl Module {
-    fn new() -> Self { Self { strings: Vec::new(), functions: HashMap::new(), specializations: HashMap::new(), emitted_functions: Vec::new(), needs_pow: false, intrinsics: std::collections::HashSet::new(), classes: Vec::new(), class_index: HashMap::new(), type_defs: Vec::new() } }
+    fn new() -> Self { Self { strings: Vec::new(), functions: HashMap::new(), specializations: HashMap::new(), emitted_functions: Vec::new(), needs_pow: false, intrinsics: std::collections::HashSet::new(), classes: Vec::new(), class_index: HashMap::new(), type_defs: Vec::new(), module_aliases: std::collections::HashSet::new() } }
     fn intern_text(&mut self, value:&str)->String {
         let sym=format!(".text_{}",self.strings.len());
         let mut bytes=value.as_bytes().to_vec(); bytes.push(0);
@@ -1462,6 +1564,10 @@ pub fn generate_llvm(stmts:&[Stmt])->Result<String,String>{
             Stmt::Function(f)=>{
                 if module.functions.contains_key(&f.name){return Err(format!("تعريف مكرر للدالة '{}'",f.name));}
                 module.functions.insert(f.name.clone(), (fn_names.len(), f.clone())); fn_names.push(f.name.clone());
+            }
+            Stmt::ImportModule { module: m, alias }=>{
+                let name = alias.clone().unwrap_or_else(|| m.clone());
+                module.module_aliases.insert(name);
             }
             Stmt::Class(c)=>{
                 if c.parent.is_some(){return Err(format!("الوراثة بين الأصناف غير مدعومة بعد في المترجم الأصلي (الصنف '{}')",c.name));}

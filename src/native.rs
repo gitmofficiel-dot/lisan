@@ -7,12 +7,52 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Type { Number, Boolean, Text, NumberList, TextList }
+enum Type { Number, Boolean, Text, NumberList, TextList, Instance(usize) }
 impl Type {
-    fn llvm(self) -> &'static str { match self { Self::Number => "double", Self::Boolean => "i1", Self::Text => "ptr", Self::NumberList => "{ i64, ptr }", Self::TextList => "{ i64, ptr }" } }
-    fn arabic(self) -> &'static str { match self { Self::Number => "عدد", Self::Boolean => "منطقي", Self::Text => "نص", Self::NumberList => "قائمة أرقام", Self::TextList => "قائمة نصوص" } }
-    fn suffix(self) -> &'static str { match self { Self::Number => "num", Self::Boolean => "bool", Self::Text => "txt", Self::NumberList => "list", Self::TextList => "tlist" } }
-    fn default_operand(self) -> &'static str { match self { Self::Number => "0.0", Self::Boolean => "false", Self::Text => "null", Self::NumberList => "zeroinitializer", Self::TextList => "zeroinitializer" } }
+    fn llvm(self) -> &'static str { match self { Self::Number => "double", Self::Boolean => "i1", Self::Text => "ptr", Self::NumberList => "{ i64, ptr }", Self::TextList => "{ i64, ptr }", Self::Instance(_) => "ptr" } }
+    fn arabic(self) -> &'static str { match self { Self::Number => "عدد", Self::Boolean => "منطقي", Self::Text => "نص", Self::NumberList => "قائمة أرقام", Self::TextList => "قائمة نصوص", Self::Instance(_) => "كائن" } }
+    fn suffix(self) -> String { match self { Self::Number => "num".to_string(), Self::Boolean => "bool".to_string(), Self::Text => "txt".to_string(), Self::NumberList => "list".to_string(), Self::TextList => "tlist".to_string(), Self::Instance(k) => format!("inst{}",k) } }
+    fn default_operand(self) -> &'static str { match self { Self::Number => "0.0", Self::Boolean => "false", Self::Text => "null", Self::NumberList => "zeroinitializer", Self::TextList => "zeroinitializer", Self::Instance(_) => "null" } }
+}
+fn field_size(t:Type)->i64 { match t { Type::Number=>8, Type::Boolean=>1, Type::Text=>8, Type::NumberList|Type::TextList=>16, Type::Instance(_)=>8 } }
+fn is_self(expr:&Expr)->bool { matches!(expr.unwrap_spanned(), Expr::Variable(n) if n=="هذا") }
+fn infer_field_type(expr:&Expr, params:&HashMap<String,Type>)->Result<Type,String> {
+    match expr.unwrap_spanned() {
+        Expr::Number(_)=>Ok(Type::Number),
+        Expr::Text(_)=>Ok(Type::Text),
+        Expr::Bool(_)=>Ok(Type::Boolean),
+        Expr::Variable(n)=>params.get(n).copied().ok_or_else(||format!("لا يمكن استنتاج نوع الحقل من المتغير '{}'",n)),
+        Expr::Binary(a,_,b)=>{infer_field_type(a,params)?;infer_field_type(b,params)?;Ok(Type::Number)}
+        Expr::Call(n,a)=>{
+            match n.as_str() {
+                "نص" if a.len()==1=>Ok(Type::Text),
+                "عدد" if a.len()==1=>Ok(Type::Number),
+                "طول" if a.len()==1=>Ok(Type::Number),
+                "قسّم" if a.len()==2=>Ok(Type::TextList),
+                _=>Err(format!("لا يمكن استنتاج نوع الحقل من استدعاء '{}'",n)),
+            }
+        }
+        Expr::List(items)=>{
+            if items.is_empty(){return Ok(Type::NumberList);}
+            match infer_field_type(&items[0],params)? { Type::Number=>Ok(Type::NumberList), Type::Text=>Ok(Type::TextList), _=>Err("نوع قائمة الحقل غير مدعوم".into()) }
+        }
+        _=>Err("لا يمكن استنتاج نوع الحقل في المترجم الأصلي".into()),
+    }
+}
+fn collect_self_fields(stmt:&Stmt, params:&HashMap<String,Type>, out:&mut Vec<(String,Type)>)->Result<(),String> {
+    match stmt.unwrap_spanned() {
+        Stmt::Expr(inner) => {
+            if let Expr::SetProperty(target,field,value)=inner.unwrap_spanned() {
+                if is_self(target) { let t=infer_field_type(value,params)?; if !out.iter().any(|(n,_)|n==field){out.push((field.clone(),t));} }
+            }
+        }
+        Stmt::Block(b)=>{for s in b{collect_self_fields(s,params,out)?;}}
+        Stmt::If(_,a,b)=>{for s in a{collect_self_fields(s,params,out)?;} if let Some(b)=b{for s in b{collect_self_fields(s,params,out)?;}}}
+        Stmt::While(_,b)=>{for s in b{collect_self_fields(s,params,out)?;}}
+        Stmt::ForEach(_,_,b)=>{for s in b{collect_self_fields(s,params,out)?;}}
+        _=>{}
+    }
+    Ok(())
 }
 #[derive(Clone)]
 struct Value { ty: Type, operand: String }
@@ -75,6 +115,7 @@ impl<'a> FunctionWriter<'a> {
             }
             Type::NumberList => Err("لا يمكن دمج قائمة مع نص مباشرة في المترجم الأصلي".into()),
             Type::TextList => Err("لا يمكن دمج قائمة نصوص مع نص مباشرة في المترجم الأصلي".into()),
+            Type::Instance(_) => Err("لا يمكن دمج كائن صنف مع نص مباشرة في المترجم الأصلي".into()),
         }
     }
     fn reject_unless(&mut self, condition:String, message:&str) {
@@ -216,6 +257,45 @@ impl<'a> FunctionWriter<'a> {
         self.instruction(format!("store double {}, ptr {}",next,ptr));
         self.branch(&cond);self.label(&done);Ok(())
     }
+    fn field_of(&self, cid:usize, field:&str) -> Result<(usize,Type),String> {
+        self.module.classes[cid].fields.iter().position(|(n,_)|n==field)
+            .map(|i| (i, self.module.classes[cid].fields[i].1))
+            .ok_or_else(||format!("الحقل '{}' غير معروف في الصنف '{}'",field,self.module.classes[cid].name))
+    }
+    fn instantiate(&mut self, cid:usize, args:&[Expr]) -> Result<Value,String> {
+        let mut values=Vec::new(); for a in args {values.push(self.generate_expr(a)?);}
+        let arg_types: Vec<Type> = values.iter().map(|v|v.ty).collect();
+        let cname=self.module.classes[cid].name.clone();
+        if !self.module.classes[cid].layout_done {
+            let ctor=self.module.classes[cid].ctor.clone().ok_or_else(||format!("الصنف '{}' لا يحتوي على دالة 'بناء'",cname))?;
+            if ctor.params.len()-1 != arg_types.len() {return Err(format!("دالة بناء الصنف '{}' تتوقع {} معاملات",cname,ctor.params.len()-1));}
+            let mut params: HashMap<String,Type>=HashMap::new();
+            for (i,pname) in ctor.params.iter().enumerate() { if i>0 { params.insert(pname.clone(), arg_types[i-1]); } }
+            let mut fields: Vec<(String,Type)>=Vec::new();
+            for st in &ctor.body { collect_self_fields(st,&params,&mut fields)?; }
+            self.module.classes[cid].fields=fields;
+            self.module.classes[cid].layout_done=true;
+            let types: Vec<String>=self.module.classes[cid].fields.iter().map(|(_,t)|t.llvm().to_string()).collect();
+            let def = if types.is_empty() { format!("%class.{} = type {{ i8 }}",cid) } else { format!("%class.{} = type {{ {} }}",cid,types.join(", ")) };
+            self.module.type_defs.push(def);
+        }
+        let fields=self.module.classes[cid].fields.clone();
+        let total: i64 = fields.iter().map(|(_,t)| field_size(*t)).sum::<i64>().max(1);
+        let inst=self.new_reg(); self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",inst,total));
+        for (i,(_,fty)) in fields.iter().enumerate() {
+            let gep=self.new_reg();
+            self.instruction(format!("{} = getelementptr %class.{}, ptr {}, i32 0, i32 {}",gep,cid,inst,i));
+            self.instruction(format!("store {} {}, ptr {}",fty.llvm(),fty.default_operand(),gep));
+        }
+        let key=format!("{}::بناء",cname);
+        let mut sig=vec![Type::Instance(cid)]; sig.extend(arg_types.iter().copied());
+        let (symbol,ret_ty)=self.module.specialize(&key,&sig)?;
+        let mut operands=vec![format!("ptr {}",inst)];
+        for v in &values {operands.push(format!("{} {}",v.ty.llvm(),v.operand));}
+        let out=self.new_reg();
+        self.instruction(format!("{} = call {} @{}({})",out,ret_ty.llvm(),symbol,operands.join(", ")));
+        Ok(Value{ty:Type::Instance(cid),operand:inst})
+    }
     fn generate_expr(&mut self, e:&Expr)->Result<Value,String> {
         match e {
             Expr::Spanned(inner, _, _) => self.generate_expr(inner),
@@ -347,6 +427,9 @@ impl<'a> FunctionWriter<'a> {
                 Ok(Value{ty:out_ty,operand:reg})
             }
             Expr::Call(name,args)=>{
+                if let Some(cid)=self.module.class_index.get(name.as_str()).copied() {
+                    if !self.module.functions.contains_key(name.as_str()) { return self.instantiate(cid,args); }
+                }
                 match name.as_str() {
                     "طول" if args.len()==1=>{
                         let v=self.generate_expr(&args[0])?;
@@ -665,6 +748,7 @@ impl<'a> FunctionWriter<'a> {
                                 let final_flag=self.new_reg();self.instruction(format!("{} = load i1, ptr {}",final_flag,flag));
                                 format!("icmp eq i1 {}, true",final_flag)
                             },
+                            Type::Instance(_)=>return Err("تحقق_يساوي للأصناف غير مدعوم بعد".into()),
                         };
                         let eq=self.new_reg();self.instruction(format!("{} = {}",eq,comparison));
                         self.reject_unless(eq.clone(),"فشل التحقق: القيمتان غير متساويتين");
@@ -717,6 +801,12 @@ impl<'a> FunctionWriter<'a> {
                         self.branch(&ccond);self.label(&cend);
                         let out=self.new_reg();self.instruction(format!("{} = load i1, ptr {}",out,flag));
                         return Ok(Value{ty:Type::Boolean,operand:out});
+                    }
+                    "نوع" if args.len()==1=>{
+                        let v=self.generate_expr(&args[0])?;
+                        let name=match v.ty {Type::Instance(k)=>self.module.classes[k].name.clone(),Type::Number=>"عدد".to_string(),Type::Boolean=>"منطقي".to_string(),Type::Text=>"نص".to_string(),Type::NumberList=>"قائمة أرقام".to_string(),Type::TextList=>"قائمة نصوص".to_string()};
+                        let sym=self.module.intern_text(&name);
+                        return Ok(Value{ty:Type::Text,operand:format!("@{}",sym)});
                     }
                     "نص" if args.len()==1=>{
                         let v=self.generate_expr(&args[0])?;return self.convert_to_text(v);
@@ -798,6 +888,41 @@ impl<'a> FunctionWriter<'a> {
                 }
                 let fun_arity = self.module.functions.get(name).map(|(_, f)| f.params.len()).ok_or_else(|| format!("الدالة '{}' غير معرّفة", name))?; if fun_arity != args.len() { return Err(format!("الدالة '{}' تتوقع {} معاملات", name, fun_arity)); } let mut values = Vec::with_capacity(args.len()); for arg in args { values.push(self.generate_expr(arg)?); } let arg_types: Vec<Type> = values.iter().map(|v| v.ty).collect(); let (symbol, ret_ty) = self.module.specialize(name, &arg_types)?; let operands: Vec<String> = values.iter().map(|v| format!("{} {}", v.ty.llvm(), v.operand)).collect(); let reg = self.new_reg(); self.instruction(format!("{} = call {} @{}({})", reg, ret_ty.llvm(), symbol, operands.join(", "))); Ok(Value { ty: ret_ty, operand: reg })
             }
+            Expr::GetProperty(target,field)=>{
+                let recv=self.generate_expr(target)?;
+                let cid=match recv.ty {Type::Instance(k)=>k,_=>return Err(format!("الوصول إلى الحقل '{}' مدعوم فقط لكائنات الأصناف في المترجم الأصلي",field))};
+                let (index,fty)=self.field_of(cid,field)?;
+                let cname=self.module.classes[cid].name.clone();
+                let gep=self.new_reg();self.instruction(format!("{} = getelementptr %class.{}, ptr {}, i32 0, i32 {}",gep,cid,recv.operand,index));
+                let value=self.new_reg();self.instruction(format!("{} = load {}, ptr {}",value,fty.llvm(),gep));
+                Ok(Value{ty:fty,operand:value})
+            }
+            Expr::SetProperty(target,field,value)=>{
+                let recv=self.generate_expr(target)?;
+                let cid=match recv.ty {Type::Instance(k)=>k,_=>return Err(format!("إسناد الحقل '{}' مدعوم فقط لكائنات الأصناف في المترجم الأصلي",field))};
+                let (index,fty)=self.field_of(cid,field)?;
+                let val=self.generate_expr(value)?;
+                if val.ty!=fty {return Err(format!("حقل '{}' من نوع {}، لكن القيمة {}",field,fty.arabic(),val.ty.arabic()));}
+                let cname=self.module.classes[cid].name.clone();
+                let gep=self.new_reg();self.instruction(format!("{} = getelementptr %class.{}, ptr {}, i32 0, i32 {}",gep,cid,recv.operand,index));
+                self.instruction(format!("store {} {}, ptr {}",fty.llvm(),val.operand,gep));
+                Ok(val)
+            }
+            Expr::MethodCall(target,method,args)=>{
+                let recv=self.generate_expr(target)?;
+                let cid=match recv.ty {Type::Instance(k)=>k,_=>return Err(format!("استدعاء الطريقة '{}' مدعوم فقط لكائنات الأصناف في المترجم الأصلي",method))};
+                let cname=self.module.classes[cid].name.clone();
+                let key=format!("{}::{}",cname,method);
+                if !self.module.functions.contains_key(&key){return Err(format!("الطريقة '{}' غير معروفة في الصنف '{}'",method,cname));}
+                let mut values=Vec::new(); for a in args {values.push(self.generate_expr(a)?);}
+                let mut sig=vec![Type::Instance(cid)]; sig.extend(values.iter().map(|v|v.ty));
+                let (symbol,ret_ty)=self.module.specialize(&key,&sig)?;
+                let mut operands=vec![format!("ptr {}",recv.operand)];
+                for v in &values {operands.push(format!("{} {}",v.ty.llvm(),v.operand));}
+                let reg=self.new_reg();
+                self.instruction(format!("{} = call {} @{}({})",reg,ret_ty.llvm(),symbol,operands.join(", ")));
+                Ok(Value{ty:ret_ty,operand:reg})
+            }
             _=>Err("هذه البنية لم تُنفّذ بعد في المترجم الأصلي (القواميس أو القيم الفارغة)".into())
         }
     }
@@ -816,6 +941,7 @@ impl<'a> FunctionWriter<'a> {
                     Type::Text=>self.instruction(format!("call i32 @puts(ptr {})",value.operand)),
                     Type::NumberList=>return Err("اطبع لا تدعم طباعة قائمة كاملة مباشرة؛ استخدم لكل".into()),
                     Type::TextList=>return Err("اطبع لا تدعم طباعة قائمة نصوص مباشرة؛ استخدم لكل".into()),
+                    Type::Instance(_)=>return Err("اطبع لا تدعم طباعة كائن صنف مباشرة؛ اطبع أحد حقوله أو استخدم دالة".into()),
                     Type::Boolean=>{
                         let reg=self.new_reg();
                         self.instruction(format!("{} = select i1 {}, ptr @.true_text, ptr @.false_text",reg,value.operand));
@@ -902,9 +1028,10 @@ impl<'a> FunctionWriter<'a> {
     }
 }
 
-struct Module { strings: Vec<(String,Vec<u8>)>, functions: HashMap<String, (usize, Function)>, specializations: HashMap<(String, Vec<Type>), (String, Type)>, emitted_functions: Vec<String>, needs_pow:bool, intrinsics:std::collections::HashSet<String> }
+struct ClassInfo { name:String, fields:Vec<(String,Type)>, layout_done:bool, ctor:Option<Function> }
+struct Module { strings: Vec<(String,Vec<u8>)>, functions: HashMap<String, (usize, Function)>, specializations: HashMap<(String, Vec<Type>), (String, Type)>, emitted_functions: Vec<String>, needs_pow:bool, intrinsics:std::collections::HashSet<String>, classes: Vec<ClassInfo>, class_index: HashMap<String,usize>, type_defs: Vec<String> }
 impl Module {
-    fn new() -> Self { Self { strings: Vec::new(), functions: HashMap::new(), specializations: HashMap::new(), emitted_functions: Vec::new(), needs_pow: false, intrinsics: std::collections::HashSet::new() } }
+    fn new() -> Self { Self { strings: Vec::new(), functions: HashMap::new(), specializations: HashMap::new(), emitted_functions: Vec::new(), needs_pow: false, intrinsics: std::collections::HashSet::new(), classes: Vec::new(), class_index: HashMap::new(), type_defs: Vec::new() } }
     fn intern_text(&mut self, value:&str)->String {
         let sym=format!(".text_{}",self.strings.len());
         let mut bytes=value.as_bytes().to_vec(); bytes.push(0);
@@ -922,6 +1049,22 @@ pub fn generate_llvm(stmts:&[Stmt])->Result<String,String>{
             Stmt::Function(f)=>{
                 if module.functions.contains_key(&f.name){return Err(format!("تعريف مكرر للدالة '{}'",f.name));}
                 module.functions.insert(f.name.clone(), (fn_names.len(), f.clone())); fn_names.push(f.name.clone());
+            }
+            Stmt::Class(c)=>{
+                if c.parent.is_some(){return Err(format!("الوراثة بين الأصناف غير مدعومة بعد في المترجم الأصلي (الصنف '{}')",c.name));}
+                if module.class_index.contains_key(&c.name){return Err(format!("تعريف مكرر للصنف '{}'",c.name));}
+                let cid=module.classes.len();
+                let mut ctor=None;
+                for m in &c.methods {
+                    let mut f=m.clone();
+                    f.params.insert(0,"هذا".to_string());
+                    if m.name=="بناء" { ctor=Some(f.clone()); }
+                    let key=format!("{}::{}",c.name,m.name);
+                    module.functions.insert(key.clone(), (fn_names.len(), f));
+                    fn_names.push(key);
+                }
+                module.classes.push(ClassInfo{name:c.name.clone(), fields:Vec::new(), layout_done:false, ctor});
+                module.class_index.insert(c.name.clone(), cid);
             }
             _ => main_stmts.push(stmt.clone()),
         }
@@ -951,6 +1094,7 @@ declare i64 @fread(ptr, i64, i64, ptr)\ndeclare ptr @strcat(ptr, ptr)\ndeclare i
     for (sym,bytes) in &module.strings {
         ir.push_str(&format!("@{} = private unnamed_addr constant [{} x i8] c\"{}\"\n",sym,bytes.len(),escape_llvm(bytes)));
     }
+    for def in &module.type_defs { ir.push_str(def); ir.push('\n'); }
     ir.push('\n'); for function in &module.emitted_functions { ir.push_str(function); ir.push_str("\n\n"); } ir.push_str(&main_fn); ir.push('\n'); Ok(ir)
 }
 fn escape_llvm(bytes:&[u8])->String {

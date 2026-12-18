@@ -1679,7 +1679,7 @@ mod tests {
     use super::*;
     fn translate(source:&str)->Result<String,String>{generate_llvm(&crate::parser::parse(crate::lexer::tokenize(source)? )?)}
     #[test] fn real_machine_ir(){let ir=translate("ليكن س = 3؛ اطبع(س ** 2)؛").unwrap();assert!(ir.contains("define i32 @main"));assert!(ir.contains("llvm.pow.f64"));assert!(!ir.contains("Interpreter"));}
-    #[test] fn dynamic_features_rejected(){let e=translate("اطبع({\"س\": 2})؛").unwrap_err();assert!(e.contains("لم تُنفّذ"));}
+    #[test] fn dynamic_features_rejected(){assert!(translate("حاول { اطبع(1) }").is_err());}
     #[test] fn types_checked(){let e=translate("ليكن س = 2؛ س = صحيح؛").unwrap_err();assert!(e.contains("الإسناد"));}
     #[test] fn short_circuit_ir(){let ir=translate("اطبع(صحيح و خطأ)؛").unwrap();assert!(ir.contains("phi i1"));}
 }

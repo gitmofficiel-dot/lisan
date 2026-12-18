@@ -28,6 +28,7 @@ pub mod stdlib_ext;
 pub mod sys_games;
 pub mod tester;
 pub mod ui;
+pub mod update;
 pub mod vm;
 pub mod wasm;
 pub mod web_framework;

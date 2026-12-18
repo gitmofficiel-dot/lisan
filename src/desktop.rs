@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// إصدار استوديو لسان لسطح المكتب
-pub const LISAN_STUDIO_VERSION: &str = "1.2.0";
+pub const LISAN_STUDIO_VERSION: &str = "1.2.1";
 
 /// نسخة مدمجة من واجهة الملعب التفاعلي للويب
 pub const EMBEDDED_WEB_HTML: &str = include_str!("../web/index.html");
@@ -226,8 +226,15 @@ pub const STUDIO_DESKTOP_HTML: &str = r##"<!DOCTYPE html>
                 <div class="brand-sub">تشغيل أصلي كامل • ملفات وقواعد بيانات وشبكات • أردوينو • ESP32 • STM32 • Raspberry Pi</div>
             </div>
         </div>
-        <div id="sysBadge" class="sys-badge">جاري الاتصال بمحرك لسان الأصلي...</div>
+        <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">
+            <span id="studioVersion" class="sys-badge" style="background:rgba(56,189,248,.12);color:#7dd3fc;border-color:rgba(56,189,248,.35)">لسان __LISAN_VERSION__</span>
+            <div id="sysBadge" class="sys-badge">جاري الاتصال بمحرك لسان الأصلي...</div>
+        </div>
     </header>
+    <div id="updateBanner" style="display:none;background:rgba(245,158,11,.12);border-bottom:1px solid rgba(245,158,11,.4);color:#fbbf24;padding:.5rem 1.25rem;font-size:.85rem;display:none;align-items:center;gap:.6rem;flex-wrap:wrap">
+        <span id="updateText"></span>
+        <a id="updateLink" href="#" target="_blank" rel="noopener" style="color:#fde68a;text-decoration:underline">صفحة التنزيل</a>
+    </div>
 
     <div class="toolbar">
         <button class="btn-run" id="runBtn" title="Ctrl+Enter">▶ تشغيل أصلي</button>
@@ -279,6 +286,23 @@ pub const STUDIO_DESKTOP_HTML: &str = r##"<!DOCTYPE html>
     </footer>
 
     <script>
+        async function checkForUpdates() {
+            try {
+                const res = await fetch('/api/update');
+                const info = await res.json();
+                const chip = document.getElementById('studioVersion');
+                if (chip && info.current) chip.textContent = 'لسان ' + info.current;
+                if (!info.newer) return;
+                const banner = document.getElementById('updateBanner');
+                const text = document.getElementById('updateText');
+                const link = document.getElementById('updateLink');
+                text.textContent = 'يتوفّر إصدار أحدث من لسان: ' + info.latest + ' (المثبّت ' + info.current + ').';
+                if (info.url) link.href = info.url;
+                banner.style.display = 'flex';
+            } catch (e) { /* الفحص اختياري: غيابه لا يعطّل الاستوديو */ }
+        }
+        checkForUpdates();
+
         const starterTemplates = {
             "tpl:desktop": `# تطبيق سطح مكتب أصلي بلغة لسان 1.0
 استورد رياضيات كـ ر
@@ -830,7 +854,9 @@ pub fn handle_http_request(
         ("GET", "/") | ("GET", "/studio") => (
             200,
             "text/html; charset=utf-8",
-            STUDIO_DESKTOP_HTML.as_bytes().to_vec(),
+            STUDIO_DESKTOP_HTML
+                .replace("__LISAN_VERSION__", LISAN_STUDIO_VERSION)
+                .into_bytes(),
         ),
         ("GET", "/web") | ("GET", "/playground") | ("GET", "/index.html") => {
             let html = fs::read("web/index.html")
@@ -855,6 +881,11 @@ pub fn handle_http_request(
                 .unwrap_or_else(|_| EMBEDDED_LOGO_SVG.as_bytes().to_vec());
             (200, "image/svg+xml; charset=utf-8", svg)
         }
+        ("GET", "/api/update") => (
+            200,
+            "application/json; charset=utf-8",
+            crate::update::check_now().to_json().into_bytes(),
+        ),
         ("GET", "/api/info") => (
             200,
             "application/json; charset=utf-8",

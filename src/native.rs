@@ -412,6 +412,64 @@ impl<'a> FunctionWriter<'a> {
                         let v=self.generate_expr(&args[0])?;self.requires(&v,Type::Boolean,"تحقق")?;
                         self.reject_unless(v.operand.clone(),"فشل التحقق: الشرط غير صحيح");return Ok(v);
                     }
+                    "تحقق_صحيح" if args.len()==1=>{
+                        let v=self.generate_expr(&args[0])?;self.requires(&v,Type::Boolean,"تحقق_صحيح")?;
+                        self.reject_unless(v.operand.clone(),"فشل التحقق: الشرط غير صحيح");return Ok(v);
+                    }
+                    "تحقق_خطأ"|"تحقق_خطا" if args.len()==1=>{
+                        let v=self.generate_expr(&args[0])?;self.requires(&v,Type::Boolean,"تحقق_خطأ")?;
+                        let negated=self.new_reg();
+                        self.instruction(format!("{} = xor i1 {}, true",negated,v.operand));
+                        self.reject_unless(negated,"فشل التحقق: الشرط صحيح");
+                        return Ok(v);
+                    }
+                    "اقرأ_ملف" if args.len()==1=>{
+                        let path=self.generate_expr(&args[0])?;
+                        self.requires(&path,Type::Text,"اقرأ_ملف")?;
+                        let mode=self.module.intern_text("r");
+                        let handle=self.new_reg();
+                        self.instruction(format!("{} = call ptr @fopen(ptr {}, ptr @{})",handle,path.operand,mode));
+                        let opened=self.new_reg();
+                        self.instruction(format!("{} = icmp ne ptr {}, null",opened,handle));
+                        self.reject_unless(opened,"تعذر فتح الملف للقراءة");
+                        let seek_end=self.new_reg();
+                        self.instruction(format!("{} = call i32 @fseek(ptr {}, i64 0, i32 2)",seek_end,handle));
+                        let size=self.new_reg();
+                        self.instruction(format!("{} = call i64 @ftell(ptr {})",size,handle));
+                        let seek_start=self.new_reg();
+                        self.instruction(format!("{} = call i32 @fseek(ptr {}, i64 0, i32 0)",seek_start,handle));
+                        let room=self.new_reg();
+                        self.instruction(format!("{} = add i64 {}, 1",room,size));
+                        let buffer=self.new_reg();
+                        self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",buffer,room));
+                        let read=self.new_reg();
+                        self.instruction(format!("{} = call i64 @fread(ptr {}, i64 1, i64 {}, ptr {})",read,buffer,size,handle));
+                        let tail=self.new_reg();
+                        self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",tail,buffer,read));
+                        self.instruction(format!("store i8 0, ptr {}",tail));
+                        let closed=self.new_reg();
+                        self.instruction(format!("{} = call i32 @fclose(ptr {})",closed,handle));
+                        return Ok(Value{ty:Type::Text,operand:buffer});
+                    }
+                    "اكتب_ملف" if args.len()==2=>{
+                        let path=self.generate_expr(&args[0])?;
+                        self.requires(&path,Type::Text,"اكتب_ملف")?;
+                        let body=self.generate_expr(&args[1])?;
+                        let body=self.convert_to_text(body)?;
+                        let mode=self.module.intern_text("w");
+                        let handle=self.new_reg();
+                        self.instruction(format!("{} = call ptr @fopen(ptr {}, ptr @{})",handle,path.operand,mode));
+                        let opened=self.new_reg();
+                        self.instruction(format!("{} = icmp ne ptr {}, null",opened,handle));
+                        self.reject_unless(opened,"تعذر فتح الملف للكتابة");
+                        let len=self.new_reg();
+                        self.instruction(format!("{} = call i64 @strlen(ptr {})",len,body.operand));
+                        let written=self.new_reg();
+                        self.instruction(format!("{} = call i64 @fwrite(ptr {}, i64 1, i64 {}, ptr {})",written,body.operand,len,handle));
+                        let closed=self.new_reg();
+                        self.instruction(format!("{} = call i32 @fclose(ptr {})",closed,handle));
+                        return Ok(Value{ty:Type::Boolean,operand:"true".into()});
+                    }
                     "تحقق_يساوي" if args.len()==2=>{
                         let left=self.generate_expr(&args[0])?;let right=self.generate_expr(&args[1])?;
                         if left.ty!=right.ty{return Err("تحقق_يساوي تتطلب نوعين متساويين".into());}
@@ -564,7 +622,13 @@ pub fn generate_llvm(stmts:&[Stmt])->Result<String,String>{
     }
     let main_fn = { let mut writer = FunctionWriter::new(&mut module, false); writer.statements(&main_stmts)?; if !writer.terminated { writer.instruction("call void @lisan_free_all()"); writer.instruction("ret i32 0"); } format!("define i32 @main() {{\n{}\n}}", writer.lines.join("\n")) }; for fn_name in &fn_names { if !module.specializations.keys().any(|(n, _)| n == fn_name) { let arity = module.functions[fn_name].1.params.len(); module.specialize(fn_name, &vec![Type::Number; arity])?; } }
     let mut ir=String::from("; Native Lisan: source language compiled to LLVM IR, not interpreted\nsource_filename = \"lisan_native\"\n\n");
-    ir.push_str("declare i32 @puts(ptr)\ndeclare i32 @printf(ptr, ...)\ndeclare i32 @snprintf(ptr, i64, ptr, ...)\ndeclare ptr @malloc(i64)\ndeclare void @free(ptr)\ndeclare ptr @strcpy(ptr, ptr)\ndeclare ptr @strcat(ptr, ptr)\ndeclare i64 @strlen(ptr)\ndeclare i32 @strcmp(ptr, ptr)\ndeclare void @exit(i32)\ndeclare double @llvm.floor.f64(double)\n");
+    ir.push_str("declare i32 @puts(ptr)\ndeclare i32 @printf(ptr, ...)\ndeclare i32 @snprintf(ptr, i64, ptr, ...)\ndeclare ptr @malloc(i64)\ndeclare void @free(ptr)\ndeclare ptr @strcpy(ptr, ptr)
+declare ptr @fopen(ptr, ptr)
+declare i64 @fwrite(ptr, i64, i64, ptr)
+declare i32 @fclose(ptr)
+declare i32 @fseek(ptr, i64, i32)
+declare i64 @ftell(ptr)
+declare i64 @fread(ptr, i64, i64, ptr)\ndeclare ptr @strcat(ptr, ptr)\ndeclare i64 @strlen(ptr)\ndeclare i32 @strcmp(ptr, ptr)\ndeclare void @exit(i32)\ndeclare double @llvm.floor.f64(double)\n");
     for intrinsic in ["fabs","sqrt","round","floor","ceil"] {if module.intrinsics.contains(intrinsic){ir.push_str(&format!("declare double @llvm.{}.f64(double)\n",intrinsic));}}
     if module.needs_pow {ir.push_str("declare double @llvm.pow.f64(double, double)\n");}
     // UTF-8 length counts Unicode scalar values, not bytes.

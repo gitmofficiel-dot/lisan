@@ -7,14 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Type { Number, Boolean, Text, NumberList, TextList, Instance(usize) }
+enum Type { Number, Boolean, Text, NumberList, TextList, Instance(usize), Map, Dynamic }
 impl Type {
-    fn llvm(self) -> &'static str { match self { Self::Number => "double", Self::Boolean => "i1", Self::Text => "ptr", Self::NumberList => "{ i64, ptr }", Self::TextList => "{ i64, ptr }", Self::Instance(_) => "ptr" } }
-    fn arabic(self) -> &'static str { match self { Self::Number => "عدد", Self::Boolean => "منطقي", Self::Text => "نص", Self::NumberList => "قائمة أرقام", Self::TextList => "قائمة نصوص", Self::Instance(_) => "كائن" } }
-    fn suffix(self) -> String { match self { Self::Number => "num".to_string(), Self::Boolean => "bool".to_string(), Self::Text => "txt".to_string(), Self::NumberList => "list".to_string(), Self::TextList => "tlist".to_string(), Self::Instance(k) => format!("inst{}",k) } }
-    fn default_operand(self) -> &'static str { match self { Self::Number => "0.0", Self::Boolean => "false", Self::Text => "null", Self::NumberList => "zeroinitializer", Self::TextList => "zeroinitializer", Self::Instance(_) => "null" } }
+    fn llvm(self) -> &'static str { match self { Self::Number => "double", Self::Boolean => "i1", Self::Text => "ptr", Self::NumberList => "{ i64, ptr }", Self::TextList => "{ i64, ptr }", Self::Instance(_) => "ptr", Self::Map => "ptr", Self::Dynamic => "ptr" } }
+    fn arabic(self) -> &'static str { match self { Self::Number => "عدد", Self::Boolean => "منطقي", Self::Text => "نص", Self::NumberList => "قائمة أرقام", Self::TextList => "قائمة نصوص", Self::Instance(_) => "كائن", Self::Map => "قاموس", Self::Dynamic => "قيمة" } }
+    fn suffix(self) -> String { match self { Self::Number => "num".to_string(), Self::Boolean => "bool".to_string(), Self::Text => "txt".to_string(), Self::NumberList => "list".to_string(), Self::TextList => "tlist".to_string(), Self::Instance(k) => format!("inst{}",k), Self::Map => "map".to_string(), Self::Dynamic => "val".to_string() } }
+    fn default_operand(self) -> &'static str { match self { Self::Number => "0.0", Self::Boolean => "false", Self::Text => "null", Self::NumberList => "zeroinitializer", Self::TextList => "zeroinitializer", Self::Instance(_) => "null", Self::Map => "null", Self::Dynamic => "null" } }
 }
-fn field_size(t:Type)->i64 { match t { Type::Number=>8, Type::Boolean=>1, Type::Text=>8, Type::NumberList|Type::TextList=>16, Type::Instance(_)=>8 } }
+fn field_size(t:Type)->i64 { match t { Type::Number=>8, Type::Boolean=>1, Type::Text=>8, Type::NumberList|Type::TextList=>16, Type::Instance(_)=>8, Type::Map=>8, Type::Dynamic=>8 } }
 fn is_self(expr:&Expr)->bool { matches!(expr.unwrap_spanned(), Expr::Variable(n) if n=="هذا") }
 fn infer_field_type(expr:&Expr, params:&HashMap<String,Type>)->Result<Type,String> {
     match expr.unwrap_spanned() {
@@ -113,9 +113,14 @@ impl<'a> FunctionWriter<'a> {
                 self.instruction(format!("call i32 (ptr, i64, ptr, ...) @snprintf(ptr {}, i64 64, ptr @.number_text_format, double {})",ptr,value.operand));
                 Ok(Value{ty:Type::Text,operand:ptr})
             }
-            Type::NumberList => Err("لا يمكن دمج قائمة مع نص مباشرة في المترجم الأصلي".into()),
-            Type::TextList => Err("لا يمكن دمج قائمة نصوص مع نص مباشرة في المترجم الأصلي".into()),
+            Type::NumberList | Type::TextList => self.list_to_text(&value),
             Type::Instance(_) => Err("لا يمكن دمج كائن صنف مع نص مباشرة في المترجم الأصلي".into()),
+            Type::Dynamic => {
+                let reg=self.new_reg();
+                self.instruction(format!("{} = call ptr @lisan_value_as_text(ptr {})",reg,value.operand));
+                Ok(Value{ty:Type::Text,operand:reg})
+            }
+            Type::Map => Err("لا يمكن دمج قاموس مع نص مباشرة في المترجم الأصلي".into()),
         }
     }
     fn reject_unless(&mut self, condition:String, message:&str) {
@@ -262,6 +267,132 @@ impl<'a> FunctionWriter<'a> {
             .map(|i| (i, self.module.classes[cid].fields[i].1))
             .ok_or_else(||format!("الحقل '{}' غير معروف في الصنف '{}'",field,self.module.classes[cid].name))
     }
+    fn list_to_text(&mut self, list:&Value) -> Result<Value,String> {
+        let (count,data)=self.list_length_and_data(list);
+        let is_text = list.ty==Type::TextList;
+        let open=self.module.intern_text("[");
+        let close=self.module.intern_text("]");
+        let sep=self.module.intern_text("، ");
+        let quote=self.module.intern_text("\"");
+        let total_ptr=self.new_reg();self.entry_alloca(format!("{} = alloca i64",total_ptr));
+        self.instruction(format!("store i64 3, ptr {}",total_ptr));
+        let idx_ptr=self.new_reg();self.entry_alloca(format!("{} = alloca i64",idx_ptr));
+        self.instruction(format!("store i64 0, ptr {}",idx_ptr));
+        let mcond=self.new_label("ltot.cond");let mbody=self.new_label("ltot.body");let mend=self.new_label("ltot.alloc");
+        self.branch(&mcond);self.label(&mcond);
+        let mi=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",mi,idx_ptr));
+        let mmore=self.new_reg();self.instruction(format!("{} = icmp ult i64 {}, {}",mmore,mi,count));
+        self.instruction(format!("br i1 {}, label %{}, label %{}",mmore,mbody,mend));self.terminated=true;
+        self.label(&mbody);
+        let item_len=if is_text {
+            let slot=self.new_reg();self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",slot,data,mi));
+            let ptr=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",ptr,slot));
+            let len=self.new_reg();self.instruction(format!("{} = call i64 @strlen(ptr {})",len,ptr));
+            let with_quotes=self.new_reg();self.instruction(format!("{} = add i64 {}, 2",with_quotes,len));
+            with_quotes
+        } else {
+            let slot=self.new_reg();self.instruction(format!("{} = getelementptr double, ptr {}, i64 {}",slot,data,mi));
+            let num=self.new_reg();self.instruction(format!("{} = load double, ptr {}",num,slot));
+            let buf=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 64)",buf));
+            self.instruction(format!("call i32 (ptr, i64, ptr, ...) @snprintf(ptr {}, i64 64, ptr @.number_text_format, double {})",buf,num));
+            let len=self.new_reg();self.instruction(format!("{} = call i64 @strlen(ptr {})",len,buf));
+            len
+        };
+        let acc=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",acc,total_ptr));
+        let sum=self.new_reg();self.instruction(format!("{} = add i64 {}, {}",sum,acc,item_len));
+        let positive=self.new_reg();self.instruction(format!("{} = icmp ugt i64 {}, 0",positive,mi));
+        let extra=self.new_reg();self.instruction(format!("{} = select i1 {}, i64 4, i64 0",extra,positive));
+        let total=self.new_reg();self.instruction(format!("{} = add i64 {}, {}",total,sum,extra));
+        self.instruction(format!("store i64 {}, ptr {}",total,total_ptr));
+        let mnext=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",mnext,mi));
+        self.instruction(format!("store i64 {}, ptr {}",mnext,idx_ptr));
+        self.branch(&mcond);
+        self.label(&mend);
+        let need=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",need,total_ptr));
+        let buffer=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",buffer,need));
+        self.instruction(format!("store i8 0, ptr {}",buffer));
+        let glued=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr @{})",glued,buffer,open));
+        self.instruction(format!("store i64 0, ptr {}",idx_ptr));
+        let fcond=self.new_label("lfill.cond");let fbody=self.new_label("lfill.body");let fend=self.new_label("lfill.end");
+        self.branch(&fcond);self.label(&fcond);
+        let fi=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",fi,idx_ptr));
+        let fmore=self.new_reg();self.instruction(format!("{} = icmp ult i64 {}, {}",fmore,fi,count));
+        self.instruction(format!("br i1 {}, label %{}, label %{}",fmore,fbody,fend));self.terminated=true;
+        self.label(&fbody);
+        let not_first=self.new_reg();self.instruction(format!("{} = icmp ugt i64 {}, 0",not_first,fi));
+        let sep_label=self.new_label("lfill.sep");let item_label=self.new_label("lfill.item");
+        self.instruction(format!("br i1 {}, label %{}, label %{}",not_first,sep_label,item_label));self.terminated=true;
+        self.label(&sep_label);
+        let glued2=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr @{})",glued2,buffer,sep));
+        self.branch(&item_label);
+        self.label(&item_label);
+        if is_text {
+            let slot=self.new_reg();self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",slot,data,fi));
+            let ptr=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",ptr,slot));
+            let q1=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr @{})",q1,buffer,quote));
+            let t1=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr {})",t1,buffer,ptr));
+            let q2=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr @{})",q2,buffer,quote));
+        } else {
+            let slot=self.new_reg();self.instruction(format!("{} = getelementptr double, ptr {}, i64 {}",slot,data,fi));
+            let num=self.new_reg();self.instruction(format!("{} = load double, ptr {}",num,slot));
+            let tmp=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 64)",tmp));
+            self.instruction(format!("call i32 (ptr, i64, ptr, ...) @snprintf(ptr {}, i64 64, ptr @.number_text_format, double {})",tmp,num));
+            let t2=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr {})",t2,buffer,tmp));
+        }
+        let fnext=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",fnext,fi));
+        self.instruction(format!("store i64 {}, ptr {}",fnext,idx_ptr));
+        self.branch(&fcond);
+        self.label(&fend);
+        let glued3=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr @{})",glued3,buffer,close));
+        Ok(Value{ty:Type::Text,operand:buffer})
+    }
+    fn map_parts(&mut self, map:&Value) -> (String,String,String,String) {
+        let cp=self.new_reg();self.instruction(format!("{} = getelementptr %map, ptr {}, i32 0, i32 0",cp,map.operand));
+        let count=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",count,cp));
+        let kp=self.new_reg();self.instruction(format!("{} = getelementptr %map, ptr {}, i32 0, i32 1",kp,map.operand));
+        let keys=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",keys,kp));
+        let vp=self.new_reg();self.instruction(format!("{} = getelementptr %map, ptr {}, i32 0, i32 2",vp,map.operand));
+        let values=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",values,vp));
+        (count,keys,values,cp)
+    }
+    fn map_lookup(&mut self, map:&Value, key:&Value) -> Result<(String,String),String> {
+        let (count,keys,values,_)=self.map_parts(map);
+        let idx_ptr=self.new_reg();self.entry_alloca(format!("{} = alloca i64",idx_ptr));
+        self.instruction(format!("store i64 0, ptr {}",idx_ptr));
+        let res_ptr=self.new_reg();self.entry_alloca(format!("{} = alloca i64",res_ptr));
+        self.instruction(format!("store i64 -1, ptr {}",res_ptr));
+        let cond=self.new_label("map.find");let body=self.new_label("map.find.body");let hit=self.new_label("map.find.hit");let step=self.new_label("map.find.step");let done=self.new_label("map.find.end");
+        self.branch(&cond);self.label(&cond);
+        let i=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",i,idx_ptr));
+        let more=self.new_reg();self.instruction(format!("{} = icmp ult i64 {}, {}",more,i,count));
+        self.instruction(format!("br i1 {}, label %{}, label %{}",more,body,done));self.terminated=true;
+        self.label(&body);
+        let kslot=self.new_reg();self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",kslot,keys,i));
+        let kptr=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",kptr,kslot));
+        let cmp=self.new_reg();self.instruction(format!("{} = call i32 @strcmp(ptr {}, ptr {})",cmp,kptr,key.operand));
+        let same=self.new_reg();self.instruction(format!("{} = icmp eq i32 {}, 0",same,cmp));
+        self.instruction(format!("br i1 {}, label %{}, label %{}",same,hit,step));self.terminated=true;
+        self.label(&hit);
+        self.instruction(format!("store i64 {}, ptr {}",i,res_ptr));
+        self.branch(&done);
+        self.label(&step);
+        let nxt=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",nxt,i));
+        self.instruction(format!("store i64 {}, ptr {}",nxt,idx_ptr));
+        self.branch(&cond);
+        self.label(&done);
+        let found_idx=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",found_idx,res_ptr));
+        let found=self.new_reg();self.instruction(format!("{} = icmp sge i64 {}, 0",found,found_idx));
+        let safe=self.new_reg();self.instruction(format!("{} = select i1 {}, i64 {}, i64 0",safe,found,found_idx));
+        let slot=self.new_reg();self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",slot,values,safe));
+        Ok((slot,found))
+    }
+    fn box_value(&mut self, v:&Value) -> Result<String,String> {
+        match v.ty {
+            Type::Number=>{let b=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_num_new(double {})",b,v.operand));Ok(b)},
+            Type::Text=>{let b=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_text_new(ptr {})",b,v.operand));Ok(b)},
+            _=>Err("قيم القاموس المدعومة حاليًا أعداد ونصوص فقط في المترجم الأصلي".into()),
+        }
+    }
     fn instantiate(&mut self, cid:usize, args:&[Expr]) -> Result<Value,String> {
         let mut values=Vec::new(); for a in args {values.push(self.generate_expr(a)?);}
         let arg_types: Vec<Type> = values.iter().map(|v|v.ty).collect();
@@ -309,10 +440,46 @@ impl<'a> FunctionWriter<'a> {
                 Ok(Value {ty:Type::Text,operand:format!("@{}",sym)})
             }
             Expr::List(items)=>self.build_numeric_list(items),
+            Expr::Map(pairs)=>{
+                let count=pairs.len();
+                let slots=(count.max(1))*8;
+                let keys=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",keys,slots));
+                let values=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",values,slots));
+                for (i,(k,vexpr)) in pairs.iter().enumerate(){
+                    let key_sym=self.module.intern_text(k);
+                    let kslot=self.new_reg();self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",kslot,keys,i));
+                    self.instruction(format!("store ptr @{}, ptr {}",key_sym,kslot));
+                    let v=self.generate_expr(vexpr)?;
+                    let boxed=match v.ty {
+                        Type::Number=>{let b=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_num_new(double {})",b,v.operand));b},
+                        Type::Text=>{let b=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_text_new(ptr {})",b,v.operand));b},
+                        _=>return Err("قيم القاموس المدعومة حاليًا أعداد ونصوص فقط في المترجم الأصلي".into()),
+                    };
+                    let vslot=self.new_reg();self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",vslot,values,i));
+                    self.instruction(format!("store ptr {}, ptr {}",boxed,vslot));
+                }
+                let map=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 24)",map));
+                let c0=self.new_reg();self.instruction(format!("{} = getelementptr %map, ptr {}, i32 0, i32 0",c0,map));
+                self.instruction(format!("store i64 {}, ptr {}",count,c0));
+                let c1=self.new_reg();self.instruction(format!("{} = getelementptr %map, ptr {}, i32 0, i32 1",c1,map));
+                self.instruction(format!("store ptr {}, ptr {}",keys,c1));
+                let c2=self.new_reg();self.instruction(format!("{} = getelementptr %map, ptr {}, i32 0, i32 2",c2,map));
+                self.instruction(format!("store ptr {}, ptr {}",values,c2));
+                Ok(Value{ty:Type::Map,operand:map})
+            }
             Expr::Index(target,index)=>{
                 let list=self.generate_expr(target)?;
+                if list.ty==Type::Map {
+                    let key=self.generate_expr(index)?;
+                    self.requires(&key,Type::Text,"مفتاح القاموس")?;
+                    let (slot,found)=self.map_lookup(&list,&key)?;
+                    self.reject_unless(found,"خطأ: المفتاح غير موجود في القاموس");
+                    let value=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",value,slot));
+                    return Ok(Value{ty:Type::Dynamic,operand:value});
+                }
                 if list.ty!=Type::NumberList && list.ty!=Type::TextList {return Err(format!("الفهرسة تتطلب قائمة، لكن القيمة {}",list.ty.arabic()));}
-                let idx=self.generate_expr(index)?;
+                let mut idx=self.generate_expr(index)?;
+                if idx.ty==Type::Dynamic { let n=self.new_reg(); self.instruction(format!("{} = call double @lisan_value_as_num(ptr {})",n,idx.operand)); idx=Value{ty:Type::Number,operand:n}; }
                 if list.ty==Type::NumberList {
                     let addr=self.list_item_ptr_typed(&list,idx,"double")?;
                     let value=self.new_reg();self.instruction(format!("{} = load double, ptr {}",value,addr));
@@ -325,7 +492,43 @@ impl<'a> FunctionWriter<'a> {
             }
             Expr::AssignIndex(name,index,rhs)=>{
                 let binding=self.lookup(name)?;
-                if binding.ty!=Type::NumberList{return Err("إسناد الفهرس يتطلب قائمة أرقام".into());}
+                if binding.ty==Type::Map {
+                    let mapv=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",mapv,binding.ptr));
+                    let key=self.generate_expr(index)?;
+                    self.requires(&key,Type::Text,"مفتاح القاموس")?;
+                    let val=self.generate_expr(rhs)?;
+                    let boxed=self.box_value(&val)?;
+                    let mv=Value{ty:Type::Map,operand:mapv.clone()};
+                    let (count,keys,values,_)=self.map_parts(&mv);
+                    let (slot,found)=self.map_lookup(&mv,&key)?;
+                    let store_label=self.new_label("map.set.store");let grow_label=self.new_label("map.set.grow");let end_label=self.new_label("map.set.end");
+                    self.instruction(format!("br i1 {}, label %{}, label %{}",found,store_label,grow_label));self.terminated=true;
+                    self.label(&store_label);
+                    self.instruction(format!("store ptr {}, ptr {}",boxed,slot));
+                    self.branch(&end_label);
+                    self.label(&grow_label);
+                    let grown=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",grown,count));
+                    let bytes=self.new_reg();self.instruction(format!("{} = mul i64 {}, 8",bytes,grown));
+                    let keys2=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",keys2,bytes));
+                    let values2=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",values2,bytes));
+                    let old_bytes=self.new_reg();self.instruction(format!("{} = mul i64 {}, 8",old_bytes,count));
+                    self.instruction(format!("call ptr @memcpy(ptr {}, ptr {}, i64 {})",keys2,keys,old_bytes));
+                    self.instruction(format!("call ptr @memcpy(ptr {}, ptr {}, i64 {})",values2,values,old_bytes));
+                    let kslot=self.new_reg();self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",kslot,keys2,count));
+                    self.instruction(format!("store ptr {}, ptr {}",key.operand,kslot));
+                    let vslot=self.new_reg();self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",vslot,values2,count));
+                    self.instruction(format!("store ptr {}, ptr {}",boxed,vslot));
+                    let cp=self.new_reg();self.instruction(format!("{} = getelementptr %map, ptr {}, i32 0, i32 0",cp,mapv));
+                    self.instruction(format!("store i64 {}, ptr {}",grown,cp));
+                    let kp=self.new_reg();self.instruction(format!("{} = getelementptr %map, ptr {}, i32 0, i32 1",kp,mapv));
+                    self.instruction(format!("store ptr {}, ptr {}",keys2,kp));
+                    let vp=self.new_reg();self.instruction(format!("{} = getelementptr %map, ptr {}, i32 0, i32 2",vp,mapv));
+                    self.instruction(format!("store ptr {}, ptr {}",values2,vp));
+                    self.branch(&end_label);
+                    self.label(&end_label);
+                    return Ok(val);
+                }
+                if binding.ty!=Type::NumberList{return Err("إسناد الفهرس يتطلب قائمة أرقام أو قاموسًا".into());}
                 let list_ptr=self.new_reg();self.instruction(format!("{} = load {{ i64, ptr }}, ptr {}",list_ptr,binding.ptr));
                 let idx=self.generate_expr(index)?;
                 let addr=self.list_item_ptr(&Value{ty:Type::NumberList,operand:list_ptr},idx)?;
@@ -381,7 +584,9 @@ impl<'a> FunctionWriter<'a> {
                     self.instruction(format!("{} = phi i1 [{}, %{}], [{}, %{}]",reg,skip,before,b.operand,last_label));
                     return Ok(Value{ty:Type::Boolean,operand:reg});
                 }
-                let a=self.generate_expr(left)?;let b=self.generate_expr(right)?;
+                let mut a=self.generate_expr(left)?;let mut b=self.generate_expr(right)?;
+                if a.ty==Type::Dynamic { let n=self.new_reg(); self.instruction(format!("{} = call double @lisan_value_as_num(ptr {})",n,a.operand)); a=Value{ty:Type::Number,operand:n}; }
+                if b.ty==Type::Dynamic { let n=self.new_reg(); self.instruction(format!("{} = call double @lisan_value_as_num(ptr {})",n,b.operand)); b=Value{ty:Type::Number,operand:n}; }
                 if matches!(op,Op::Add) && (a.ty==Type::Text||b.ty==Type::Text) {
                     let a=self.convert_to_text(a)?;let b=self.convert_to_text(b)?;
                     let size_a=self.new_reg();self.instruction(format!("{} = call i64 @strlen(ptr {})",size_a,a.operand));
@@ -433,6 +638,11 @@ impl<'a> FunctionWriter<'a> {
                 match name.as_str() {
                     "طول" if args.len()==1=>{
                         let v=self.generate_expr(&args[0])?;
+                        if v.ty==Type::Map {
+                            let (count,_,_,_)=self.map_parts(&v);
+                            let val=self.new_reg();self.instruction(format!("{} = uitofp i64 {} to double",val,count));
+                            return Ok(Value{ty:Type::Number,operand:val});
+                        }
                         let length=if v.ty==Type::NumberList || v.ty==Type::TextList {
                             let (len,_)=self.list_length_and_data(&v);len
                         } else if v.ty==Type::Text {
@@ -749,6 +959,7 @@ impl<'a> FunctionWriter<'a> {
                                 format!("icmp eq i1 {}, true",final_flag)
                             },
                             Type::Instance(_)=>return Err("تحقق_يساوي للأصناف غير مدعوم بعد".into()),
+                            Type::Map|Type::Dynamic=>return Err("تحقق_يساوي للقواميس والقيم غير مدعوم بعد".into()),
                         };
                         let eq=self.new_reg();self.instruction(format!("{} = {}",eq,comparison));
                         self.reject_unless(eq.clone(),"فشل التحقق: القيمتان غير متساويتين");
@@ -802,9 +1013,205 @@ impl<'a> FunctionWriter<'a> {
                         let out=self.new_reg();self.instruction(format!("{} = load i1, ptr {}",out,flag));
                         return Ok(Value{ty:Type::Boolean,operand:out});
                     }
+                    "عدد_صحيح" if args.len()==1=>{
+                        let v=self.generate_expr(&args[0])?;
+                        let num=if v.ty==Type::Number {v} else {
+                            self.requires(&v,Type::Text,"عدد_صحيح")?;
+                            let parsed=self.new_reg();self.instruction(format!("{} = call double @strtod(ptr {}, ptr null)",parsed,v.operand));
+                            Value{ty:Type::Number,operand:parsed}
+                        };
+                        let reg=self.new_reg();self.instruction(format!("{} = call double @llvm.trunc.f64(double {})",reg,num.operand));
+                        self.module.intrinsics.insert("trunc".into());
+                        return Ok(Value{ty:Type::Number,operand:reg});
+                    }
+                    "اقتطع" if args.len()==3=>{
+                        let text=self.generate_expr(&args[0])?;self.requires(&text,Type::Text,"اقتطع")?;
+                        let first=self.generate_expr(&args[1])?;self.requires(&first,Type::Number,"اقتطع")?;
+                        let last=self.generate_expr(&args[2])?;self.requires(&last,Type::Number,"اقتطع")?;
+                        let first_floor=self.new_reg();self.instruction(format!("{} = call double @llvm.floor.f64(double {})",first_floor,first.operand));
+                        self.module.intrinsics.insert("floor".into());
+                        let first_ok=self.new_reg();self.instruction(format!("{} = fcmp oeq double {}, {}",first_ok,first.operand,first_floor));
+                        let last_ok=self.new_reg();self.instruction(format!("{} = fcmp oeq double {}, {}",last_ok,last.operand,first_floor));
+                        let ints=self.new_reg();self.instruction(format!("{} = and i1 {}, {}",ints,first_ok,last_ok));
+                        self.reject_unless(ints,"خطأ: حدود اقتطع يجب أن تكون أعدادًا صحيحة");
+                        let non_negative=self.new_reg();self.instruction(format!("{} = fcmp oge double {}, 0.0",non_negative,first.operand));
+                        self.reject_unless(non_negative,"خطأ: حدود اقتطع يجب ألا تكون سالبة");
+                        let ordered=self.new_reg();self.instruction(format!("{} = fcmp ole double {}, {}",ordered,first.operand,last.operand));
+                        self.reject_unless(ordered,"خطأ: بداية اقتطع يجب ألا تتجاوز نهايتها");
+                        let chars=self.new_reg();self.instruction(format!("{} = call i64 @lisan_utf8_len(ptr {})",chars,text.operand));
+                        let chars_float=self.new_reg();self.instruction(format!("{} = uitofp i64 {} to double",chars_float,chars));
+                        let within=self.new_reg();self.instruction(format!("{} = fcmp ole double {}, {}",within,last.operand,chars_float));
+                        self.reject_unless(within,"خطأ: حدود الاقتطاع غير صحيحة");
+                        let first_index=self.new_reg();self.instruction(format!("{} = fptoui double {} to i64",first_index,first.operand));
+                        let last_index=self.new_reg();self.instruction(format!("{} = fptoui double {} to i64",last_index,last.operand));
+                        let start_off=self.new_reg();self.instruction(format!("{} = call i64 @lisan_utf8_offset(ptr {}, i64 {})",start_off,text.operand,first_index));
+                        let end_off=self.new_reg();self.instruction(format!("{} = call i64 @lisan_utf8_offset(ptr {}, i64 {})",end_off,text.operand,last_index));
+                        let span=self.new_reg();self.instruction(format!("{} = sub i64 {}, {}",span,end_off,start_off));
+                        let room=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",room,span));
+                        let buffer=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",buffer,room));
+                        let src=self.new_reg();self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",src,text.operand,start_off));
+                        self.instruction(format!("call ptr @memcpy(ptr {}, ptr {}, i64 {})",buffer,src,span));
+                        let zero=self.new_reg();self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",zero,buffer,span));
+                        self.instruction(format!("store i8 0, ptr {}",zero));
+                        return Ok(Value{ty:Type::Text,operand:buffer});
+                    }
+                    "وقت_دقيق_ملي"|"time_ms" if args.is_empty()=>{
+                        let tv=self.new_reg();self.entry_alloca(format!("{} = alloca {{ i64, i64 }}",tv));
+                        let rc=self.new_reg();self.instruction(format!("{} = call i32 @gettimeofday(ptr {}, ptr null)",rc,tv));
+                        let secp=self.new_reg();self.instruction(format!("{} = getelementptr {{ i64, i64 }}, ptr {}, i32 0, i32 0",secp,tv));
+                        let sec=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",sec,secp));
+                        let usecp=self.new_reg();self.instruction(format!("{} = getelementptr {{ i64, i64 }}, ptr {}, i32 0, i32 1",usecp,tv));
+                        let usec=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",usec,usecp));
+                        let sec_f=self.new_reg();self.instruction(format!("{} = uitofp i64 {} to double",sec_f,sec));
+                        let usec_f=self.new_reg();self.instruction(format!("{} = uitofp i64 {} to double",usec_f,usec));
+                        let ms_sec=self.new_reg();self.instruction(format!("{} = fmul double {}, 1000.0",ms_sec,sec_f));
+                        let ms_usec=self.new_reg();self.instruction(format!("{} = fdiv double {}, 1000.0",ms_usec,usec_f));
+                        let total=self.new_reg();self.instruction(format!("{} = fadd double {}, {}",total,ms_sec,ms_usec));
+                        return Ok(Value{ty:Type::Number,operand:total});
+                    }
+                    "كرر" if args.len()==2=>{
+                        let text=self.generate_expr(&args[0])?;self.requires(&text,Type::Text,"كرر")?;
+                        let count=self.generate_expr(&args[1])?;self.requires(&count,Type::Number,"كرر")?;
+                        let finite=self.new_reg();self.instruction(format!("{} = fcmp ord double {}, {}",finite,count.operand,count.operand));
+                        let whole=self.new_reg();self.instruction(format!("{} = call double @llvm.floor.f64(double {})",whole,count.operand));
+                        self.module.intrinsics.insert("floor".into());
+                        let integral=self.new_reg();self.instruction(format!("{} = fcmp oeq double {}, {}",integral,count.operand,whole));
+                        let positive=self.new_reg();self.instruction(format!("{} = fcmp oge double {}, 0.0",positive,count.operand));
+                        let ok_a=self.new_reg();self.instruction(format!("{} = and i1 {}, {}",ok_a,finite,integral));
+                        let ok=self.new_reg();self.instruction(format!("{} = and i1 {}, {}",ok,ok_a,positive));
+                        self.reject_unless(ok,"خطأ: عدد التكرار في كرر يجب أن يكون عددًا صحيحًا غير سالب");
+                        let times=self.new_reg();self.instruction(format!("{} = fptoui double {} to i64",times,count.operand));
+                        let unit=self.new_reg();self.instruction(format!("{} = call i64 @strlen(ptr {})",unit,text.operand));
+                        let total=self.new_reg();self.instruction(format!("{} = mul i64 {}, {}",total,unit,times));
+                        let within=self.new_reg();self.instruction(format!("{} = icmp ule i64 {}, 2000000",within,total));
+                        self.reject_unless(within,"خطأ: النص المكرر تجاوز الحد الأقصى (2 ميغابايت)");
+                        let room=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",room,total));
+                        let buffer=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",buffer,room));
+                        let i_ptr=self.new_reg();self.entry_alloca(format!("{} = alloca i64",i_ptr));
+                        self.instruction(format!("store i64 0, ptr {}",i_ptr));
+                        let rcond=self.new_label("rep.cond");let rbody=self.new_label("rep.body");let rend=self.new_label("rep.end");
+                        self.branch(&rcond);self.label(&rcond);
+                        let r_i=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",r_i,i_ptr));
+                        let r_test=self.new_reg();self.instruction(format!("{} = icmp ult i64 {}, {}",r_test,r_i,times));
+                        self.instruction(format!("br i1 {}, label %{}, label %{}",r_test,rbody,rend));self.terminated=true;
+                        self.label(&rbody);
+                        let offset=self.new_reg();self.instruction(format!("{} = mul i64 {}, {}",offset,r_i,unit));
+                        let dst=self.new_reg();self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",dst,buffer,offset));
+                        self.instruction(format!("call ptr @memcpy(ptr {}, ptr {}, i64 {})",dst,text.operand,unit));
+                        let r_next=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",r_next,r_i));
+                        self.instruction(format!("store i64 {}, ptr {}",r_next,i_ptr));
+                        self.branch(&rcond);
+                        self.label(&rend);
+                        let tail=self.new_reg();self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",tail,buffer,total));
+                        self.instruction(format!("store i8 0, ptr {}",tail));
+                        return Ok(Value{ty:Type::Text,operand:buffer});
+                    }
+                    "استبدل" if args.len()==3=>{
+                        let source=self.generate_expr(&args[0])?;self.requires(&source,Type::Text,"استبدل")?;
+                        let from=self.generate_expr(&args[1])?;self.requires(&from,Type::Text,"استبدل")?;
+                        let to=self.generate_expr(&args[2])?;self.requires(&to,Type::Text,"استبدل")?;
+                        let from_len=self.new_reg();self.instruction(format!("{} = call i64 @strlen(ptr {})",from_len,from.operand));
+                        let from_ok=self.new_reg();self.instruction(format!("{} = icmp ugt i64 {}, 0",from_ok,from_len));
+                        self.reject_unless(from_ok,"خطأ: لا يجوز أن يكون النص المستبدَل فارغًا");
+                        let to_len=self.new_reg();self.instruction(format!("{} = call i64 @strlen(ptr {})",to_len,to.operand));
+                        let source_len=self.new_reg();self.instruction(format!("{} = call i64 @strlen(ptr {})",source_len,source.operand));
+                        let hits_ptr=self.new_reg();self.entry_alloca(format!("{} = alloca i64",hits_ptr));
+                        self.instruction(format!("store i64 0, ptr {}",hits_ptr));
+                        let scan_ptr=self.new_reg();self.entry_alloca(format!("{} = alloca ptr",scan_ptr));
+                        self.instruction(format!("store ptr {}, ptr {}",source.operand,scan_ptr));
+                        let ccond=self.new_label("repl.count");let cstep=self.new_label("repl.count.step");let cdone=self.new_label("repl.alloc");
+                        self.branch(&ccond);self.label(&ccond);
+                        let cur=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",cur,scan_ptr));
+                        let hit=self.new_reg();self.instruction(format!("{} = call ptr @strstr(ptr {}, ptr {})",hit,cur,from.operand));
+                        let miss=self.new_reg();self.instruction(format!("{} = icmp eq ptr {}, null",miss,hit));
+                        self.instruction(format!("br i1 {}, label %{}, label %{}",miss,cdone,cstep));self.terminated=true;
+                        self.label(&cstep);
+                        let old=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",old,hits_ptr));
+                        let inc=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",inc,old));
+                        self.instruction(format!("store i64 {}, ptr {}",inc,hits_ptr));
+                        let advanced=self.new_reg();self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",advanced,hit,from_len));
+                        self.instruction(format!("store ptr {}, ptr {}",advanced,scan_ptr));
+                        self.branch(&ccond);
+                        self.label(&cdone);
+                        let hits=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",hits,hits_ptr));
+                        let growth=self.new_reg();self.instruction(format!("{} = sub i64 {}, {}",growth,to_len,from_len));
+                        let change=self.new_reg();self.instruction(format!("{} = mul i64 {}, {}",change,hits,growth));
+                        let new_len=self.new_reg();self.instruction(format!("{} = add i64 {}, {}",new_len,source_len,change));
+                        let room=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",room,new_len));
+                        let buffer=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",buffer,room));
+                        self.instruction(format!("store ptr {}, ptr {}",source.operand,scan_ptr));
+                        let out_ptr=self.new_reg();self.entry_alloca(format!("{} = alloca i64",out_ptr));
+                        self.instruction(format!("store i64 0, ptr {}",out_ptr));
+                        let fcond=self.new_label("repl.fill");let fbody=self.new_label("repl.fill.body");let fend=self.new_label("repl.fill.end");
+                        self.branch(&fcond);self.label(&fcond);
+                        let cursor=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",cursor,scan_ptr));
+                        let found=self.new_reg();self.instruction(format!("{} = call ptr @strstr(ptr {}, ptr {})",found,cursor,from.operand));
+                        let none=self.new_reg();self.instruction(format!("{} = icmp eq ptr {}, null",none,found));
+                        self.instruction(format!("br i1 {}, label %{}, label %{}",none,fend,fbody));self.terminated=true;
+                        self.label(&fbody);
+                        let cursor_int=self.new_reg();self.instruction(format!("{} = ptrtoint ptr {} to i64",cursor_int,cursor));
+                        let found_int=self.new_reg();self.instruction(format!("{} = ptrtoint ptr {} to i64",found_int,found));
+                        let span=self.new_reg();self.instruction(format!("{} = sub i64 {}, {}",span,found_int,cursor_int));
+                        let out_now=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",out_now,out_ptr));
+                        let dst_a=self.new_reg();self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",dst_a,buffer,out_now));
+                        self.instruction(format!("call ptr @memcpy(ptr {}, ptr {}, i64 {})",dst_a,cursor,span));
+                        let after_chunk=self.new_reg();self.instruction(format!("{} = add i64 {}, {}",after_chunk,out_now,span));
+                        let dst_b=self.new_reg();self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",dst_b,buffer,after_chunk));
+                        self.instruction(format!("call ptr @memcpy(ptr {}, ptr {}, i64 {})",dst_b,to.operand,to_len));
+                        let after_repl=self.new_reg();self.instruction(format!("{} = add i64 {}, {}",after_repl,after_chunk,to_len));
+                        self.instruction(format!("store i64 {}, ptr {}",after_repl,out_ptr));
+                        let next_scan=self.new_reg();self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",next_scan,found,from_len));
+                        self.instruction(format!("store ptr {}, ptr {}",next_scan,scan_ptr));
+                        self.branch(&fcond);
+                        self.label(&fend);
+                        let rest=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",rest,scan_ptr));
+                        let rest_len=self.new_reg();self.instruction(format!("{} = call i64 @strlen(ptr {})",rest_len,rest));
+                        let out_final=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",out_final,out_ptr));
+                        let dst_c=self.new_reg();self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",dst_c,buffer,out_final));
+                        self.instruction(format!("call ptr @memcpy(ptr {}, ptr {}, i64 {})",dst_c,rest,rest_len));
+                        let closed=self.new_reg();self.instruction(format!("{} = add i64 {}, {}",closed,out_final,rest_len));
+                        let zero=self.new_reg();self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",zero,buffer,closed));
+                        self.instruction(format!("store i8 0, ptr {}",zero));
+                        return Ok(Value{ty:Type::Text,operand:buffer});
+                    }
+                    "مفاتيح" if args.len()==1=>{
+                        let m=self.generate_expr(&args[0])?;
+                        self.requires(&m,Type::Map,"مفاتيح")?;
+                        let (count,keys,_,_)=self.map_parts(&m);
+                        let first=self.new_reg();self.instruction(format!("{} = insertvalue {{ i64, ptr }} poison, i64 {}, 0",first,count));
+                        let built=self.new_reg();self.instruction(format!("{} = insertvalue {{ i64, ptr }} {}, ptr {}, 1",built,first,keys));
+                        return Ok(Value{ty:Type::TextList,operand:built});
+                    }
+                    "قيم" if args.len()==1=>{
+                        let m=self.generate_expr(&args[0])?;
+                        self.requires(&m,Type::Map,"قيم")?;
+                        let (count,_,values,_)=self.map_parts(&m);
+                        let slots=self.new_reg();self.instruction(format!("{} = mul i64 {}, 8",slots,count));
+                        let arr=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",arr,slots));
+                        let idx_ptr=self.new_reg();self.entry_alloca(format!("{} = alloca i64",idx_ptr));
+                        self.instruction(format!("store i64 0, ptr {}",idx_ptr));
+                        let vcond=self.new_label("map.values");let vbody=self.new_label("map.values.body");let vend=self.new_label("map.values.end");
+                        self.branch(&vcond);self.label(&vcond);
+                        let vi=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",vi,idx_ptr));
+                        let vmore=self.new_reg();self.instruction(format!("{} = icmp ult i64 {}, {}",vmore,vi,count));
+                        self.instruction(format!("br i1 {}, label %{}, label %{}",vmore,vbody,vend));self.terminated=true;
+                        self.label(&vbody);
+                        let vslot=self.new_reg();self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",vslot,values,vi));
+                        let vptr=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",vptr,vslot));
+                        let num=self.new_reg();self.instruction(format!("{} = call double @lisan_value_as_num(ptr {})",num,vptr));
+                        let out_slot=self.new_reg();self.instruction(format!("{} = getelementptr double, ptr {}, i64 {}",out_slot,arr,vi));
+                        self.instruction(format!("store double {}, ptr {}",num,out_slot));
+                        let vnext=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",vnext,vi));
+                        self.instruction(format!("store i64 {}, ptr {}",vnext,idx_ptr));
+                        self.branch(&vcond);
+                        self.label(&vend);
+                        let vfirst=self.new_reg();self.instruction(format!("{} = insertvalue {{ i64, ptr }} poison, i64 {}, 0",vfirst,count));
+                        let vbuilt=self.new_reg();self.instruction(format!("{} = insertvalue {{ i64, ptr }} {}, ptr {}, 1",vbuilt,vfirst,arr));
+                        return Ok(Value{ty:Type::NumberList,operand:vbuilt});
+                    }
                     "نوع" if args.len()==1=>{
                         let v=self.generate_expr(&args[0])?;
-                        let name=match v.ty {Type::Instance(k)=>self.module.classes[k].name.clone(),Type::Number=>"عدد".to_string(),Type::Boolean=>"منطقي".to_string(),Type::Text=>"نص".to_string(),Type::NumberList=>"قائمة أرقام".to_string(),Type::TextList=>"قائمة نصوص".to_string()};
+                        let name=match v.ty {Type::Instance(k)=>self.module.classes[k].name.clone(),Type::Number=>"عدد".to_string(),Type::Boolean=>"منطقي".to_string(),Type::Text=>"نص".to_string(),Type::NumberList=>"قائمة أرقام".to_string(),Type::TextList=>"قائمة نصوص".to_string(),Type::Map=>"قاموس".to_string(),Type::Dynamic=>"قيمة".to_string()};
                         let sym=self.module.intern_text(&name);
                         return Ok(Value{ty:Type::Text,operand:format!("@{}",sym)});
                     }
@@ -942,6 +1349,12 @@ impl<'a> FunctionWriter<'a> {
                     Type::NumberList=>return Err("اطبع لا تدعم طباعة قائمة كاملة مباشرة؛ استخدم لكل".into()),
                     Type::TextList=>return Err("اطبع لا تدعم طباعة قائمة نصوص مباشرة؛ استخدم لكل".into()),
                     Type::Instance(_)=>return Err("اطبع لا تدعم طباعة كائن صنف مباشرة؛ اطبع أحد حقوله أو استخدم دالة".into()),
+                    Type::Map=>return Err("اطبع لا تدعم طباعة قاموس مباشرة؛ اطبع مفاتيحه أو قيمه".into()),
+                    Type::Dynamic=>{
+                        let text=self.new_reg();
+                        self.instruction(format!("{} = call ptr @lisan_value_as_text(ptr {})",text,value.operand));
+                        self.instruction(format!("call i32 @puts(ptr {})",text));
+                    }
                     Type::Boolean=>{
                         let reg=self.new_reg();
                         self.instruction(format!("{} = select i1 {}, ptr @.true_text, ptr @.false_text",reg,value.operand));
@@ -1077,12 +1490,20 @@ declare i64 @fwrite(ptr, i64, i64, ptr)
 declare i32 @fclose(ptr)
 declare i32 @fseek(ptr, i64, i32)
 declare i64 @ftell(ptr)
-declare i64 @fread(ptr, i64, i64, ptr)\ndeclare ptr @strcat(ptr, ptr)\ndeclare i64 @strlen(ptr)\ndeclare i32 @strcmp(ptr, ptr)\ndeclare ptr @strstr(ptr, ptr)\ndeclare ptr @memcpy(ptr, ptr, i64)\ndeclare void @exit(i32)\ndeclare double @strtod(ptr, ptr)\ndeclare double @llvm.floor.f64(double)\n");
-    for intrinsic in ["fabs","sqrt","round","floor","ceil"] {if module.intrinsics.contains(intrinsic){ir.push_str(&format!("declare double @llvm.{}.f64(double)\n",intrinsic));}}
+declare i64 @fread(ptr, i64, i64, ptr)\ndeclare ptr @strcat(ptr, ptr)\ndeclare i64 @strlen(ptr)\ndeclare i32 @strcmp(ptr, ptr)\ndeclare ptr @strstr(ptr, ptr)\ndeclare ptr @memcpy(ptr, ptr, i64)\ndeclare void @exit(i32)\ndeclare double @strtod(ptr, ptr)\ndeclare i32 @gettimeofday(ptr, ptr)\ndeclare double @llvm.floor.f64(double)\n");
+    for intrinsic in ["fabs","sqrt","round","floor","ceil","trunc"] {if module.intrinsics.contains(intrinsic){ir.push_str(&format!("declare double @llvm.{}.f64(double)\n",intrinsic));}}
     if module.needs_pow {ir.push_str("declare double @llvm.pow.f64(double, double)\n");}
     // UTF-8 length counts Unicode scalar values, not bytes.
     ir.push_str("@.lisan_alloc_head = internal global ptr null\ndefine internal ptr @lisan_alloc(i64 %size) {\nentry:\n  %total = add i64 %size, 8\n  %raw = call ptr @malloc(i64 %total)\n  %is_null = icmp eq ptr %raw, null\n  br i1 %is_null, label %oom, label %ok\noom:\n  call void @exit(i32 1)\n  unreachable\nok:\n  %prev = load ptr, ptr @.lisan_alloc_head\n  store ptr %prev, ptr %raw\n  store ptr %raw, ptr @.lisan_alloc_head\n  %payload = getelementptr i8, ptr %raw, i64 8\n  ret ptr %payload\n}\ndefine internal void @lisan_free_all() {\nentry:\n  %start = load ptr, ptr @.lisan_alloc_head\n  br label %loop\nloop:\n  %cur = phi ptr [ %start, %entry ], [ %next, %body ]\n  %done = icmp eq ptr %cur, null\n  br i1 %done, label %exit, label %body\nbody:\n  %next = load ptr, ptr %cur\n  call void @free(ptr %cur)\n  br label %loop\nexit:\n  store ptr null, ptr @.lisan_alloc_head\n  ret void\n}\n"); ir.push_str("define i64 @lisan_utf8_len(ptr %str) {\nentry:\n  br label %loop\nloop:\n  %p = phi ptr [ %str, %entry ], [ %next, %body ]\n  %count = phi i64 [ 0, %entry ], [ %add, %body ]\n  %byte = load i8, ptr %p\n  %end = icmp eq i8 %byte, 0\n  br i1 %end, label %done, label %body\nbody:\n  %mask = and i8 %byte, -64\n  %continuation = icmp eq i8 %mask, -128\n  %increment = zext i1 %continuation to i64\n  %amount = sub i64 1, %increment\n  %add = add i64 %count, %amount\n  %next = getelementptr i8, ptr %p, i64 1\n  br label %loop\ndone:\n  ret i64 %count\n}\n");
     ir.push_str("define internal ptr @lisan_utf8_char(ptr %str, i64 %want) {\nentry:\n  br label %loop\nloop:\n  %p = phi ptr [ %str, %entry ], [ %next, %step ]\n  %idx = phi i64 [ 0, %entry ], [ %idx_next, %step ]\n  %byte = load i8, ptr %p\n  %end = icmp eq i8 %byte, 0\n  br i1 %end, label %empty, label %body\nbody:\n  %mask = and i8 %byte, -64\n  %cont = icmp eq i8 %mask, -128\n  %here = icmp eq i64 %idx, %want\n  %notcont = xor i1 %cont, true\n  %found = and i1 %here, %notcont\n  br i1 %found, label %emit, label %step\nstep:\n  %inc = select i1 %cont, i64 0, i64 1\n  %idx_next = add i64 %idx, %inc\n  %next = getelementptr i8, ptr %p, i64 1\n  br label %loop\nemit:\n  %b0 = zext i8 %byte to i32\n  %lt128 = icmp ult i32 %b0, 128\n  %m224 = and i32 %b0, 224\n  %is2 = icmp eq i32 %m224, 192\n  %m240 = and i32 %b0, 240\n  %is3 = icmp eq i32 %m240, 224\n  %n3 = select i1 %is3, i64 3, i64 4\n  %n2 = select i1 %is2, i64 2, i64 %n3\n  %nlen = select i1 %lt128, i64 1, i64 %n2\n  %size = add i64 %nlen, 1\n  %buf = call ptr @lisan_alloc(i64 %size)\n  %copied = call ptr @memcpy(ptr %buf, ptr %p, i64 %nlen)\n  %tailp = getelementptr i8, ptr %buf, i64 %nlen\n  store i8 0, ptr %tailp\n  ret ptr %buf\nempty:\n  %e = call ptr @lisan_alloc(i64 1)\n  store i8 0, ptr %e\n  ret ptr %e\n}\n");
+    ir.push_str("define internal i64 @lisan_utf8_offset(ptr %str, i64 %want) {\nentry:\n  br label %loop\nloop:\n  %p = phi ptr [ %str, %entry ], [ %next, %step ]\n  %idx = phi i64 [ 0, %entry ], [ %idx_next, %step ]\n  %byte = load i8, ptr %p\n  %end = icmp eq i8 %byte, 0\n  br i1 %end, label %done, label %body\nbody:\n  %mask = and i8 %byte, -64\n  %cont = icmp eq i8 %mask, -128\n  %here = icmp eq i64 %idx, %want\n  %notcont = xor i1 %cont, true\n  %found = and i1 %here, %notcont\n  br i1 %found, label %hit, label %step\nstep:\n  %inc = select i1 %cont, i64 0, i64 1\n  %idx_next = add i64 %idx, %inc\n  %next = getelementptr i8, ptr %p, i64 1\n  br label %loop\nhit:\n  %off = ptrtoint ptr %p to i64\n  %base = ptrtoint ptr %str to i64\n  %delta = sub i64 %off, %base\n  ret i64 %delta\ndone:\n  %len = call i64 @strlen(ptr %str)\n  ret i64 %len\n}\n");
+    let nn = {let mut b="خطأ: القيمة في القاموس ليست رقمًا".as_bytes().to_vec(); b.push(0); b};
+    let mk = {let mut b="خطأ: المفتاح غير موجود في القاموس".as_bytes().to_vec(); b.push(0); b};
+    ir.push_str(&format!("%value = type {{ i64, double, ptr }}\n%map = type {{ i64, ptr, ptr }}\n@.not_number_text = private unnamed_addr constant [{} x i8] c\"{}\"\n@.missing_key_text = private unnamed_addr constant [{} x i8] c\"{}\"\n", nn.len(), escape_llvm(&nn), mk.len(), escape_llvm(&mk)));
+    ir.push_str("define internal ptr @lisan_value_num_new(double %n) {\nentry:\n  %v = call ptr @lisan_alloc(i64 24)\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  store i64 1, ptr %tp\n  %np = getelementptr %value, ptr %v, i32 0, i32 1\n  store double %n, ptr %np\n  %pp = getelementptr %value, ptr %v, i32 0, i32 2\n  store ptr null, ptr %pp\n  ret ptr %v\n}\n");
+    ir.push_str("define internal ptr @lisan_value_text_new(ptr %s) {\nentry:\n  %v = call ptr @lisan_alloc(i64 24)\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  store i64 2, ptr %tp\n  %np = getelementptr %value, ptr %v, i32 0, i32 1\n  store double 0.0, ptr %np\n  %pp = getelementptr %value, ptr %v, i32 0, i32 2\n  store ptr %s, ptr %pp\n  ret ptr %v\n}\n");
+    ir.push_str("define internal double @lisan_value_as_num(ptr %v) {\nentry:\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  %tag = load i64, ptr %tp\n  %isnum = icmp eq i64 %tag, 1\n  br i1 %isnum, label %ok, label %bad\nok:\n  %np = getelementptr %value, ptr %v, i32 0, i32 1\n  %n = load double, ptr %np\n  ret double %n\nbad:\n  call i32 @puts(ptr @.not_number_text)\n  call void @exit(i32 1)\n  unreachable\n}\n");
+    ir.push_str("define internal ptr @lisan_value_as_text(ptr %v) {\nentry:\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  %tag = load i64, ptr %tp\n  %istext = icmp eq i64 %tag, 2\n  br i1 %istext, label %txt, label %num\ntxt:\n  %pp = getelementptr %value, ptr %v, i32 0, i32 2\n  %s = load ptr, ptr %pp\n  ret ptr %s\nnum:\n  %isnum = icmp eq i64 %tag, 1\n  br i1 %isnum, label %fmt, label %empty\nfmt:\n  %np = getelementptr %value, ptr %v, i32 0, i32 1\n  %n = load double, ptr %np\n  %buf = call ptr @lisan_alloc(i64 64)\n  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.number_text_format, double %n)\n  ret ptr %buf\nempty:\n  %e = call ptr @lisan_alloc(i64 1)\n  store i8 0, ptr %e\n  ret ptr %e\n}\n");
     let text_fmt=b"%.15g\0";
     ir.push_str(&format!("@.number_text_format = private constant [{} x i8] c\"{}\"\n",text_fmt.len(),escape_llvm(text_fmt)));
     let number_fmt=b"%.15g\n\0";

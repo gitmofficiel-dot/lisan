@@ -267,6 +267,51 @@ impl<'a> FunctionWriter<'a> {
             .map(|i| (i, self.module.classes[cid].fields[i].1))
             .ok_or_else(||format!("الحقل '{}' غير معروف في الصنف '{}'",field,self.module.classes[cid].name))
     }
+    fn json_text(&mut self, value:&Value) -> Result<Value,String> {
+        match value.ty {
+            Type::Dynamic=>{let r=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_json(ptr {})",r,value.operand));Ok(Value{ty:Type::Text,operand:r})}
+            Type::Number=>{let b=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 64)",b));self.instruction(format!("call i32 (ptr, i64, ptr, ...) @snprintf(ptr {}, i64 64, ptr @.number_text_format, double {})",b,value.operand));Ok(Value{ty:Type::Text,operand:b})}
+            Type::Boolean=>{let r=self.new_reg();self.instruction(format!("{} = select i1 {}, ptr @.json_true, ptr @.json_false",r,value.operand));Ok(Value{ty:Type::Text,operand:r})}
+            Type::Text=>{
+                let len=self.new_reg();self.instruction(format!("{} = call i64 @strlen(ptr {})",len,value.operand));
+                let room=self.new_reg();self.instruction(format!("{} = add i64 {}, 3",room,len));
+                let b=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",b,room));
+                self.instruction(format!("store i8 34, ptr {}",b));
+                let dst=self.new_reg();self.instruction(format!("{} = getelementptr i8, ptr {}, i64 1",dst,b));
+                self.instruction(format!("call ptr @memcpy(ptr {}, ptr {}, i64 {})",dst,value.operand,len));
+                let c1=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",c1,len));
+                let cp=self.new_reg();self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",cp,b,c1));
+                self.instruction(format!("store i8 34, ptr {}",cp));
+                let c2=self.new_reg();self.instruction(format!("{} = add i64 {}, 2",c2,len));
+                let zp=self.new_reg();self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",zp,b,c2));
+                self.instruction(format!("store i8 0, ptr {}",zp));
+                Ok(Value{ty:Type::Text,operand:b})
+            }
+            Type::Instance(cid)=>{
+                let fields=self.module.classes[cid].fields.clone();
+                let size=256+128*fields.len() as i64;
+                let buf=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",buf,size));
+                self.instruction(format!("store i8 0, ptr {}",buf));
+                let open=self.module.intern_text("{");
+                let close=self.module.intern_text("}");
+                let comma=self.module.intern_text(",");
+                let g=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr @{})",g,buf,open));
+                for (i,(fname,fty)) in fields.iter().enumerate() {
+                    let name_sym=self.module.intern_text(&format!("\"{}\":",fname));
+                    let a=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr @{})",a,buf,name_sym));
+                    let gep=self.new_reg();self.instruction(format!("{} = getelementptr %class.{}, ptr {}, i32 0, i32 {}",gep,cid,value.operand,i));
+                    let raw=self.new_reg();self.instruction(format!("{} = load {}, ptr {}",raw,fty.llvm(),gep));
+                    let field_val=Value{ty:*fty,operand:raw};
+                    let json=self.json_text(&field_val)?;
+                    let c=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr {})",c,buf,json.operand));
+                    if i+1<fields.len() {let sp=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr @{})",sp,buf,comma));}
+                }
+                let z=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr @{})",z,buf,close));
+                Ok(Value{ty:Type::Text,operand:buf})
+            }
+            _=>Err("ترميز_json في المترجم الأصلي يدعم الأعداد والنصوص والمنطقي والكائنات فقط".into())
+        }
+    }
     fn map_to_text(&mut self, map:&Value) -> Result<Value,String> {
         let (count,keys,values,_)=self.map_parts(map);
         let open=self.module.intern_text("{");
@@ -1120,6 +1165,10 @@ impl<'a> FunctionWriter<'a> {
                         self.instruction(format!("store i8 0, ptr {}",zero));
                         return Ok(Value{ty:Type::Text,operand:buffer});
                     }
+                    "ترميز_json" if args.len()==1=>{
+                        let v=self.generate_expr(&args[0])?;
+                        return self.json_text(&v);
+                    }
                     "مضروب" if args.len()==1=>{
                         let n=self.generate_expr(&args[0])?;self.requires(&n,Type::Number,"مضروب")?;
                         let whole=self.new_reg();self.instruction(format!("{} = call double @llvm.floor.f64(double {})",whole,n.operand));
@@ -1610,10 +1659,12 @@ declare i64 @fread(ptr, i64, i64, ptr)\ndeclare ptr @strcat(ptr, ptr)\ndeclare i
     ir.push_str("define internal ptr @lisan_value_text_new(ptr %s) {\nentry:\n  %v = call ptr @lisan_alloc(i64 24)\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  store i64 2, ptr %tp\n  %np = getelementptr %value, ptr %v, i32 0, i32 1\n  store double 0.0, ptr %np\n  %pp = getelementptr %value, ptr %v, i32 0, i32 2\n  store ptr %s, ptr %pp\n  ret ptr %v\n}\n");
     ir.push_str("define internal double @lisan_value_as_num(ptr %v) {\nentry:\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  %tag = load i64, ptr %tp\n  %isnum = icmp eq i64 %tag, 1\n  br i1 %isnum, label %ok, label %bad\nok:\n  %np = getelementptr %value, ptr %v, i32 0, i32 1\n  %n = load double, ptr %np\n  ret double %n\nbad:\n  call i32 @puts(ptr @.not_number_text)\n  call void @exit(i32 1)\n  unreachable\n}\n");
     ir.push_str("define internal ptr @lisan_value_as_text(ptr %v) {\nentry:\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  %tag = load i64, ptr %tp\n  %istext = icmp eq i64 %tag, 2\n  br i1 %istext, label %txt, label %num\ntxt:\n  %pp = getelementptr %value, ptr %v, i32 0, i32 2\n  %s = load ptr, ptr %pp\n  ret ptr %s\nnum:\n  %isnum = icmp eq i64 %tag, 1\n  br i1 %isnum, label %fmt, label %empty\nfmt:\n  %np = getelementptr %value, ptr %v, i32 0, i32 1\n  %n = load double, ptr %np\n  %buf = call ptr @lisan_alloc(i64 64)\n  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.number_text_format, double %n)\n  ret ptr %buf\nempty:\n  %e = call ptr @lisan_alloc(i64 1)\n  store i8 0, ptr %e\n  ret ptr %e\n}\n");
+    ir.push_str("define internal ptr @lisan_value_json(ptr %v) {\nentry:\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  %tag = load i64, ptr %tp\n  %istext = icmp eq i64 %tag, 2\n  br i1 %istext, label %txt, label %num\ntxt:\n  %pp = getelementptr %value, ptr %v, i32 0, i32 2\n  %s = load ptr, ptr %pp\n  %len = call i64 @strlen(ptr %s)\n  %room = add i64 %len, 3\n  %buf = call ptr @lisan_alloc(i64 %room)\n  store i8 34, ptr %buf\n  %dst = getelementptr i8, ptr %buf, i64 1\n  %copied = call ptr @memcpy(ptr %dst, ptr %s, i64 %len)\n  %closeoff = add i64 %len, 1\n  %closep = getelementptr i8, ptr %buf, i64 %closeoff\n  store i8 34, ptr %closep\n  %endoff = add i64 %len, 2\n  %endp = getelementptr i8, ptr %buf, i64 %endoff\n  store i8 0, ptr %endp\n  ret ptr %buf\nnum:\n  %isnum = icmp eq i64 %tag, 1\n  br i1 %isnum, label %fmt, label %nul\nfmt:\n  %np = getelementptr %value, ptr %v, i32 0, i32 1\n  %n = load double, ptr %np\n  %nbuf = call ptr @lisan_alloc(i64 64)\n  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %nbuf, i64 64, ptr @.number_text_format, double %n)\n  ret ptr %nbuf\nnul:\n  %nb = call ptr @lisan_alloc(i64 5)\n  store i8 110, ptr %nb\n  %n1 = getelementptr i8, ptr %nb, i64 1\n  store i8 117, ptr %n1\n  %n2 = getelementptr i8, ptr %nb, i64 2\n  store i8 108, ptr %n2\n  %n3 = getelementptr i8, ptr %nb, i64 3\n  store i8 108, ptr %n3\n  %n4 = getelementptr i8, ptr %nb, i64 4\n  store i8 0, ptr %n4\n  ret ptr %nb\n}\n");
     let text_fmt=b"%.15g\0";
     ir.push_str(&format!("@.number_text_format = private constant [{} x i8] c\"{}\"\n",text_fmt.len(),escape_llvm(text_fmt)));
     let number_fmt=b"%.15g\n\0";
     ir.push_str(&format!("@.number_format = private unnamed_addr constant [{} x i8] c\"{}\"\n",number_fmt.len(),escape_llvm(number_fmt)));
+    ir.push_str("@.json_true = private unnamed_addr constant [5 x i8] c\"true\\00\"\n@.json_false = private unnamed_addr constant [6 x i8] c\"false\\00\"\n");
     for (sym,value) in [('.'.to_string()+"true_text","صحيح"),('.'.to_string()+"false_text","خطأ")] {
         let mut bytes=value.as_bytes().to_vec();bytes.push(0);
         ir.push_str(&format!("@{} = private unnamed_addr constant [{} x i8] c\"{}\"\n",sym,bytes.len(),escape_llvm(&bytes)));

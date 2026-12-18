@@ -5,13 +5,15 @@ set -euo pipefail
 # سكربت تحزيم لغة لسان واستوديو لسان لأنظمة Linux و Raspberry Pi (ARM64 / x86_64)
 # ينتج:
 #   - dist/lisan-linux-<arch>.tar.gz
-#   - dist/lisan_1.2.0_<deb_arch>.deb (حزمة Debian / Ubuntu / Raspberry Pi OS)
+#   - dist/lisan_<version>_<deb_arch>.deb (حزمة Debian / Ubuntu / Raspberry Pi OS)
 # ==============================================================================
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="1.2.0"
+# النسخة تُقرأ من Cargo.toml كي تبقى الحزم متوافقة مع الإصدار المنشور
+VERSION="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$ROOT_DIR/Cargo.toml" | head -1)"
+VERSION="${VERSION:-1.2.0}"
 HOST_ARCH="$(uname -m)"
 TARGET="${1:-}"
 SKIP_BUILD="${SKIP_BUILD:-0}"

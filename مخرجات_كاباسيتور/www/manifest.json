@@ -1,0 +1,17 @@
+{
+  "name": "لوحة تحكم لسان الحديثة",
+  "short_name": "لوحة تحكم لسان الحديثة",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#0ea5e9",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='28' fill='%230ea5e9'/%3E%3Ctext x='64' y='82' font-size='64' text-anchor='middle' fill='white'%3E%D9%84%3C/text%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml"
+    }
+  ]
+}

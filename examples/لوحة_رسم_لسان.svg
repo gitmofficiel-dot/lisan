@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" dir="rtl" width="660" height="220" viewBox="0 0 660 220">
+<rect x="0" y="0" width="660" height="220" fill="#f8fafc"/>
+<rect x="16" y="16" width="628" height="188" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="330" y="46" text-anchor="middle" font-family="Cairo, Tahoma, Arial, sans-serif" font-size="17" fill="#0f172a">معمارية خط أنابيب علوم البيانات في لغة لسان</text>
+<rect x="460" y="82" width="150" height="64" rx="10" fill="#e65c1a" stroke="none" stroke-width="0"/>
+<text x="535" y="119" text-anchor="middle" font-family="Cairo, Tahoma, Arial, sans-serif" font-size="14" fill="#ffffff">1. جدول البيانات</text>
+<line x1="460" y1="114" x2="405" y2="114" stroke="#334155" stroke-width="2.5"/>
+<rect x="255" y="82" width="150" height="64" rx="10" fill="#091d37" stroke="none" stroke-width="0"/>
+<text x="330" y="119" text-anchor="middle" font-family="Cairo, Tahoma, Arial, sans-serif" font-size="14" fill="#ffffff">2. نموذج التعلم</text>
+<line x1="255" y1="114" x2="200" y2="114" stroke="#334155" stroke-width="2.5"/>
+<rect x="50" y="82" width="150" height="64" rx="10" fill="#10b981" stroke="none" stroke-width="0"/>
+<text x="125" y="119" text-anchor="middle" font-family="Cairo, Tahoma, Arial, sans-serif" font-size="14" fill="#ffffff">3. مخططات SVG</text>
+<circle cx="405" cy="114" r="5" fill="#e65c1a" stroke="none" stroke-width="0"/>
+<circle cx="200" cy="114" r="5" fill="#10b981" stroke="none" stroke-width="0"/>
+</svg>

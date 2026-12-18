@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>مغامرة الفضاء العربية — محرك ألعاب لسان 2D</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+body { font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif; background: radial-gradient(circle at top, #132c4f 0%, #050d1a 100%); color: #f8fafc; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 14px; gap: 12px; }
+.game-shell { width: 100%; max-width: 920px; background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 20px; padding: 16px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55); display: flex; flex-direction: column; gap: 12px; }
+.hud { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; background: rgba(30, 41, 59, 0.85); border-radius: 14px; border: 1px solid rgba(148, 163, 184, 0.18); }
+.hud-title { font-size: 20px; font-weight: 800; color: #f8fafc; display: flex; align-items: center; gap: 8px; }
+.hud-stats { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pill { background: rgba(15, 23, 42, 0.9); border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 10px; padding: 6px 12px; font-size: 14px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; }
+.pill span { color: #38bdf8; }
+.pill.score span { color: #10b981; }
+.pill.best span { color: #f59e0b; }
+.pill.lives span { color: #f43f5e; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn { background: linear-gradient(135deg, #e65c1a, #f97316); color: #fff; border: none; border-radius: 10px; padding: 8px 14px; font-size: 14px; font-weight: 700; cursor: pointer; transition: transform 0.12s, opacity 0.15s; }
+.btn:hover { transform: translateY(-1px); opacity: 0.95; }
+.btn:active { transform: scale(0.97); }
+.btn.sec { background: rgba(51, 65, 85, 0.95); border: 1px solid rgba(148, 163, 184, 0.3); }
+.stage-wrap { position: relative; width: 100%; display: flex; justify-content: center; border-radius: 14px; overflow: hidden; border: 2px solid rgba(56, 189, 248, 0.3); background: #020617; }
+canvas { width: 100%; height: auto; display: block; touch-action: none; }
+.overlay { position: absolute; inset: 0; background: rgba(2, 6, 23, 0.78); backdrop-filter: blur(4px); display: none; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; padding: 20px; }
+.overlay.visible { display: flex; }
+.overlay h2 { font-size: 30px; font-weight: 900; color: #f8fafc; }
+.overlay p { font-size: 16px; color: #cbd5e1; }
+.touch-pad { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 4px 2px; }
+.dpad { display: grid; grid-template-columns: repeat(3, 52px); grid-template-rows: repeat(2, 46px); gap: 6px; direction: ltr; }
+.tbtn { background: rgba(30, 41, 59, 0.92); color: #f8fafc; border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 12px; font-size: 18px; font-weight: 800; cursor: pointer; display: flex; align-items: center; justify-content: center; touch-action: none; }
+.tbtn:active, .tbtn.active { background: #0284c7; border-color: #38bdf8; transform: scale(0.95); }
+.legend { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 13px; color: #cbd5e1; }
+.dot { width: 11px; height: 11px; border-radius: 50%; display: inline-block; margin-left: 5px; vertical-align: middle; }
+.footer-note { text-align: center; font-size: 12px; color: #94a3b8; }
+</style>
+</head>
+<body>
+<div class="game-shell">
+<div class="hud">
+  <div class="hud-title">🚀 مغامرة الفضاء العربية</div>
+  <div class="hud-stats">
+    <div class="pill score">النقاط: <span id="scoreVal">0</span></div>
+    <div class="pill best">أعلى نتيجة: <span id="bestVal">0</span></div>
+    <div class="pill lives">الحياة: <span id="livesVal">❤️❤️❤️</span></div>
+    <div class="pill">المستوى: <span id="levelVal">1</span></div>
+  </div>
+  <div class="actions">
+    <button class="btn sec" id="muteBtn" type="button">🔊 الصوت</button>
+    <button class="btn sec" id="pauseBtn" type="button">⏸ إيقاف مؤقت</button>
+    <button class="btn" id="restartTopBtn" type="button">🔄 إعادة اللعب</button>
+  </div>
+</div>
+<div class="stage-wrap">
+  <canvas id="gameCanvas" width="860" height="520"></canvas>
+  <div class="overlay" id="gameOverlay">
+    <h2 id="overlayTitle">انتهت اللعبة!</h2>
+    <p id="overlayMsg">نتيجتك النهائية: 0</p>
+    <button class="btn" id="restartOverlayBtn" type="button">🔄 إعادة اللعب الآن</button>
+  </div>
+</div>
+<div class="touch-pad" id="touchPad">
+  <div class="legend" id="legendBox"></div>
+  <div class="dpad">
+    <div></div><button class="tbtn" data-dir="up" type="button">▲</button><div></div>
+    <button class="tbtn" data-dir="left" type="button">◀</button><button class="tbtn" data-dir="down" type="button">▼</button><button class="tbtn" data-dir="right" type="button">▶</button>
+  </div>
+</div>
+<div class="footer-note">التحكم: مفاتيح الأسهم أو WASD أو أزرار اللمس أو السحب باللمس/الفأرة — صُنع بمحرك ألعاب لغة لسان العربية 2D</div>
+</div>
+<script>
+const GAME_CONFIG = {"title": "مغامرة الفضاء العربية", "width": 860, "height": 520, "bg": "#091d37", "control": "أسهم_ولمس", "players": [{"name": "المسبار_العربي", "x": 408, "y": 435, "w": 44, "h": 44, "color": "#e65c1a", "speed": 7}], "targets": [{"name": "بلورة طاقة زمردية", "color": "#10b981", "points": 10}, {"name": "نجمة ذهبية نادرة", "color": "#f59e0b", "points": 25}, {"name": "جوهرة مدارية", "color": "#38bdf8", "points": 40}], "obstacles": [{"name": "نيزك ملتهب", "color": "#ef4444", "speed": 3}, {"name": "كويكب صخري", "color": "#f97316", "speed": 4}, {"name": "شظية فضائية سريعة", "color": "#ec4899", "speed": 5}]};
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const W = Number(GAME_CONFIG.width) || 800;
+const H = Number(GAME_CONFIG.height) || 500;
+canvas.width = W; canvas.height = H;
+const STORAGE_KEY = 'lisan_game_best_' + encodeURIComponent(GAME_CONFIG.title || 'arcade');
+const scoreEl = document.getElementById('scoreVal');
+const bestEl = document.getElementById('bestVal');
+const livesEl = document.getElementById('livesVal');
+const levelEl = document.getElementById('levelVal');
+const overlayEl = document.getElementById('gameOverlay');
+const overlayTitle = document.getElementById('overlayTitle');
+const overlayMsg = document.getElementById('overlayMsg');
+const pauseBtn = document.getElementById('pauseBtn');
+const muteBtn = document.getElementById('muteBtn');
+const legendBox = document.getElementById('legendBox');
+const basePlayer = (GAME_CONFIG.players && GAME_CONFIG.players.length > 0) ? GAME_CONFIG.players[0] : { name: 'البطل', x: W/2 - 22, y: H - 72, w: 44, h: 44, color: '#e65c1a', speed: 6 };
+const targetDefs = (GAME_CONFIG.targets && GAME_CONFIG.targets.length > 0) ? GAME_CONFIG.targets : [{ name: 'نجمة الطاقة', color: '#10b981', points: 10 }];
+const obstacleDefs = (GAME_CONFIG.obstacles && GAME_CONFIG.obstacles.length > 0) ? GAME_CONFIG.obstacles : [{ name: 'نيزك', color: '#ef4444', speed: 3 }];
+function escHtml(v) { return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function renderLegend() {
+  let html = '<span><i class="dot" style="background:' + escHtml(basePlayer.color) + '"></i>اللاعب: ' + escHtml(basePlayer.name) + '</span>';
+  targetDefs.forEach(t => { html += '<span><i class="dot" style="background:' + escHtml(t.color) + '"></i>' + escHtml(t.name) + ' (+' + Number(t.points) + ')</span>'; });
+  obstacleDefs.forEach(o => { html += '<span><i class="dot" style="background:' + escHtml(o.color) + '"></i>' + escHtml(o.name) + '</span>'; });
+  legendBox.innerHTML = html;
+}
+renderLegend();
+if (GAME_CONFIG.control === 'لوحة_مفاتيح' || GAME_CONFIG.control === 'keyboard') { const dp = document.querySelector('.dpad'); if (dp) dp.style.display = 'none'; }
+let audioCtx = null;
+let soundMuted = false;
+function playTone(freq, duration, type, gainVal) {
+  if (soundMuted) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!audioCtx) audioCtx = new AC();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type || 'sine';
+    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(60, freq * 1.35), audioCtx.currentTime + duration);
+    gain.gain.setValueAtTime(gainVal || 0.12, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + duration);
+  } catch (_) {}
+}
+const stars = Array.from({ length: 75 }, () => ({ x: Math.random() * W, y: Math.random() * H, r: Math.random() * 1.8 + 0.5, s: Math.random() * 1.4 + 0.3 }));
+let player, targets, obstacles, particles, popups, score, bestScore, lives, level, paused, gameOver, invuln, shakeTime, lastTime;
+try { bestScore = Number(localStorage.getItem(STORAGE_KEY) || 0); } catch (_) { bestScore = 0; }
+bestEl.textContent = String(bestScore);
+const keys = { up: false, down: false, left: false, right: false };
+let pointerTarget = null;
+function spawnTarget(def) {
+  const r = 15;
+  return { name: def.name, color: def.color, points: Number(def.points) || 10, x: r + Math.random() * (W - r * 2), y: -20 - Math.random() * (H * 0.6), r: r, vy: 1.6 + Math.random() * 1.6, angle: Math.random() * Math.PI * 2 };
+}
+function spawnObstacle(def) {
+  const size = 28 + Math.random() * 18;
+  const spd = Number(def.speed) || 3;
+  return { name: def.name, color: def.color, baseSpeed: spd, x: Math.random() * (W - size), y: -size - Math.random() * (H * 0.7), w: size, h: size, vx: (Math.random() - 0.5) * 1.6, vy: spd + Math.random() * 1.5, angle: 0, spin: (Math.random() - 0.5) * 0.08 };
+}
+function addBurst(x, y, color, count) {
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 1.5 + Math.random() * 4.5;
+    particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, decay: 0.02 + Math.random() * 0.025, r: 2 + Math.random() * 3.5, color });
+  }
+}
+function updateHud() {
+  scoreEl.textContent = String(score);
+  bestEl.textContent = String(bestScore);
+  livesEl.textContent = lives > 0 ? '❤️'.repeat(lives) : '💔';
+  levelEl.textContent = String(level);
+}
+function resetGame() {
+  player = { name: basePlayer.name, x: Number(basePlayer.x) || W/2 - 22, y: Number(basePlayer.y) || H - 72, w: Number(basePlayer.w) || 44, h: Number(basePlayer.h) || 44, color: basePlayer.color || '#e65c1a', speed: Number(basePlayer.speed) || 6 };
+  targets = [];
+  for (let i = 0; i < Math.max(3, targetDefs.length * 2); i++) targets.push(spawnTarget(targetDefs[i % targetDefs.length]));
+  obstacles = [];
+  for (let i = 0; i < Math.max(4, obstacleDefs.length * 2); i++) obstacles.push(spawnObstacle(obstacleDefs[i % obstacleDefs.length]));
+  particles = []; popups = []; score = 0; lives = 3; level = 1; paused = false; gameOver = false; invuln = 0; shakeTime = 0; pointerTarget = null;
+  overlayEl.classList.remove('visible');
+  pauseBtn.textContent = '⏸ إيقاف مؤقت';
+  updateHud();
+}
+function setKey(code, pressed) {
+  if (code === 'ArrowUp' || code === 'KeyW') keys.up = pressed;
+  if (code === 'ArrowDown' || code === 'KeyS') keys.down = pressed;
+  if (code === 'ArrowLeft' || code === 'KeyA') keys.left = pressed;
+  if (code === 'ArrowRight' || code === 'KeyD') keys.right = pressed;
+}
+window.addEventListener('keydown', e => {
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
+  if (e.code === 'KeyP') { togglePause(); return; }
+  if (e.code === 'KeyR' && gameOver) { resetGame(); return; }
+  setKey(e.code, true);
+});
+window.addEventListener('keyup', e => setKey(e.code, false));
+document.querySelectorAll('.tbtn').forEach(btn => {
+  const dir = btn.getAttribute('data-dir');
+  const on = ev => { ev.preventDefault(); keys[dir] = true; btn.classList.add('active'); };
+  const off = ev => { ev.preventDefault(); keys[dir] = false; btn.classList.remove('active'); };
+  btn.addEventListener('pointerdown', on); btn.addEventListener('pointerup', off); btn.addEventListener('pointerleave', off); btn.addEventListener('pointercancel', off);
+});
+canvas.addEventListener('pointerdown', e => {
+  const r = canvas.getBoundingClientRect();
+  pointerTarget = { x: (e.clientX - r.left) * (W / r.width), y: (e.clientY - r.top) * (H / r.height) };
+});
+canvas.addEventListener('pointermove', e => {
+  if (!pointerTarget) return;
+  const r = canvas.getBoundingClientRect();
+  pointerTarget = { x: (e.clientX - r.left) * (W / r.width), y: (e.clientY - r.top) * (H / r.height) };
+});
+window.addEventListener('pointerup', () => { pointerTarget = null; });
+function togglePause() {
+  if (gameOver) return;
+  paused = !paused;
+  pauseBtn.textContent = paused ? '▶ استئناف' : '⏸ إيقاف مؤقت';
+}
+pauseBtn.addEventListener('click', togglePause);
+muteBtn.addEventListener('click', () => { soundMuted = !soundMuted; muteBtn.textContent = soundMuted ? '🔇 صامت' : '🔊 الصوت'; });
+document.getElementById('restartTopBtn').addEventListener('click', resetGame);
+document.getElementById('restartOverlayBtn').addEventListener('click', resetGame);
+function rectHit(ax, ay, aw, ah, bx, by, bw, bh) { return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by; }
+function update(dt) {
+  const step = Math.min(dt, 0.05) * 60;
+  stars.forEach(s => { s.y += s.s * step; if (s.y > H) { s.y = 0; s.x = Math.random() * W; } });
+  if (paused || gameOver) return;
+  let dx = 0, dy = 0;
+  if (keys.left) dx -= 1; if (keys.right) dx += 1; if (keys.up) dy -= 1; if (keys.down) dy += 1;
+  if (dx !== 0 || dy !== 0) {
+    const len = Math.hypot(dx, dy);
+    player.x += (dx / len) * player.speed * step;
+    player.y += (dy / len) * player.speed * step;
+  } else if (pointerTarget) {
+    const tx = pointerTarget.x - player.w / 2, ty = pointerTarget.y - player.h / 2;
+    const ddx = tx - player.x, ddy = ty - player.y, dist = Math.hypot(ddx, ddy);
+    if (dist > 3) { const mv = Math.min(dist, player.speed * 1.15 * step); player.x += (ddx / dist) * mv; player.y += (ddy / dist) * mv; }
+  }
+  player.x = Math.max(6, Math.min(W - player.w - 6, player.x));
+  player.y = Math.max(6, Math.min(H - player.h - 6, player.y));
+  if (invuln > 0) invuln = Math.max(0, invuln - dt);
+  if (shakeTime > 0) shakeTime = Math.max(0, shakeTime - dt);
+  const speedBoost = 1 + (level - 1) * 0.14;
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i]; t.y += t.vy * speedBoost * step; t.angle += 0.05 * step;
+    if (t.y - t.r > H + 10) { targets[i] = spawnTarget(targetDefs[i % targetDefs.length]); continue; }
+    if (rectHit(player.x, player.y, player.w, player.h, t.x - t.r, t.y - t.r, t.r * 2, t.r * 2)) {
+      score += t.points;
+      const newLevel = 1 + Math.floor(score / 80);
+      if (newLevel > level) { level = newLevel; playTone(660, 0.22, 'triangle', 0.14); }
+      else { playTone(520 + (t.points * 5), 0.12, 'sine', 0.11); }
+      if (score > bestScore) { bestScore = score; try { localStorage.setItem(STORAGE_KEY, String(bestScore)); } catch (_) {} }
+      addBurst(t.x, t.y, t.color, 18);
+      popups.push({ x: t.x, y: t.y, text: '+' + t.points, color: t.color, life: 1 });
+      targets[i] = spawnTarget(targetDefs[i % targetDefs.length]);
+      updateHud();
+    }
+  }
+  for (let i = 0; i < obstacles.length; i++) {
+    const o = obstacles[i]; o.x += o.vx * step; o.y += o.vy * speedBoost * step; o.angle += o.spin * step;
+    if (o.x < 0 || o.x + o.w > W) o.vx *= -1;
+    if (o.y > H + o.h) { obstacles[i] = spawnObstacle(obstacleDefs[i % obstacleDefs.length]); continue; }
+    if (invuln <= 0 && rectHit(player.x + 5, player.y + 5, player.w - 10, player.h - 10, o.x + 3, o.y + 3, o.w - 6, o.h - 6)) {
+      lives -= 1; invuln = 1.4; shakeTime = 0.28;
+      addBurst(player.x + player.w / 2, player.y + player.h / 2, o.color, 26);
+      playTone(140, 0.28, 'sawtooth', 0.15);
+      obstacles[i] = spawnObstacle(obstacleDefs[i % obstacleDefs.length]);
+      updateHud();
+      if (lives <= 0) {
+        gameOver = true;
+        overlayTitle.textContent = score >= bestScore && score > 0 ? '🏆 رقم قياسي جديد!' : 'انتهت المهمة!';
+        overlayMsg.textContent = 'النقاط المحققة: ' + score + ' — أعلى نتيجة: ' + bestScore;
+        overlayEl.classList.add('visible');
+      }
+    }
+  }
+  particles = particles.filter(p => { p.x += p.vx * step; p.y += p.vy * step; p.life -= p.decay * step; return p.life > 0; });
+  popups = popups.filter(p => { p.y -= 1.2 * step; p.life -= 0.022 * step; return p.life > 0; });
+}
+function draw() {
+  ctx.save();
+  if (shakeTime > 0) ctx.translate((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8);
+  ctx.fillStyle = GAME_CONFIG.bg || '#091d37';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
+  stars.forEach(s => { ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill(); });
+  targets.forEach(t => {
+    ctx.save(); ctx.translate(t.x, t.y); ctx.rotate(t.angle);
+    ctx.shadowColor = t.color; ctx.shadowBlur = 14; ctx.fillStyle = t.color;
+    ctx.beginPath(); ctx.moveTo(0, -t.r); ctx.lineTo(t.r * 0.75, 0); ctx.lineTo(0, t.r); ctx.lineTo(-t.r * 0.75, 0); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  });
+  obstacles.forEach(o => {
+    ctx.save(); ctx.translate(o.x + o.w / 2, o.y + o.h / 2); ctx.rotate(o.angle);
+    ctx.shadowColor = o.color; ctx.shadowBlur = 12; ctx.fillStyle = o.color;
+    const rx = o.w / 2, ry = o.h / 2;
+    ctx.beginPath(); ctx.moveTo(-rx, -ry * 0.4); ctx.lineTo(-rx * 0.3, -ry); ctx.lineTo(rx * 0.6, -ry * 0.8); ctx.lineTo(rx, 0); ctx.lineTo(rx * 0.5, ry); ctx.lineTo(-rx * 0.6, ry * 0.85); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  });
+  const blink = invuln > 0 && Math.floor(invuln * 14) % 2 === 0;
+  if (!blink) {
+    const cx = player.x + player.w / 2, cy = player.y + player.h / 2;
+    ctx.save(); ctx.shadowColor = player.color; ctx.shadowBlur = 18; ctx.fillStyle = player.color;
+    ctx.beginPath(); ctx.moveTo(cx, player.y); ctx.lineTo(player.x + player.w, player.y + player.h * 0.88); ctx.lineTo(cx, player.y + player.h * 0.7); ctx.lineTo(player.x, player.y + player.h * 0.88); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#38bdf8'; ctx.beginPath(); ctx.arc(cx, cy, player.w * 0.16, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.moveTo(cx - 6, player.y + player.h * 0.76); ctx.lineTo(cx + 6, player.y + player.h * 0.76); ctx.lineTo(cx, player.y + player.h + 6 + Math.random() * 6); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+  particles.forEach(p => { ctx.globalAlpha = Math.max(0, p.life); ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill(); });
+  ctx.globalAlpha = 1;
+  ctx.font = 'bold 16px system-ui, sans-serif'; ctx.textAlign = 'center';
+  popups.forEach(p => { ctx.globalAlpha = Math.max(0, p.life); ctx.fillStyle = p.color; ctx.fillText(p.text, p.x, p.y); });
+  ctx.globalAlpha = 1;
+  if (paused && !gameOver) {
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.55)'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#f8fafc'; ctx.font = 'bold 28px system-ui, sans-serif'; ctx.fillText('اللعبة متوقفة مؤقتاً', W / 2, H / 2);
+  }
+  ctx.restore();
+}
+function loop(ts) {
+  if (!lastTime) lastTime = ts;
+  const dt = (ts - lastTime) / 1000; lastTime = ts;
+  update(dt); draw(); requestAnimationFrame(loop);
+}
+resetGame(); requestAnimationFrame(loop);
+</script>
+</body>
+</html>

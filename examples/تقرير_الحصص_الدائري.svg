@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" dir="rtl" width="520" height="340" viewBox="0 0 520 340">
+<rect x="0" y="0" width="520" height="340" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="260" y="34" text-anchor="middle" font-family="Cairo, Tahoma, Arial, sans-serif" font-size="18" font-weight="bold" fill="#0f172a">توزيع مشاريع لغة لسان حسب المجال</text>
+<path d="M 177 190 L 177 74 A 116 116 0 0 1 256.41 274.56 Z" fill="#e65c1a" stroke="#ffffff" stroke-width="2"/>
+<path d="M 177 190 L 256.41 274.56 A 116 116 0 0 1 79.06 252.16 Z" fill="#091d37" stroke="#ffffff" stroke-width="2"/>
+<path d="M 177 190 L 79.06 252.16 A 116 116 0 0 1 87.62 116.06 Z" fill="#10b981" stroke="#ffffff" stroke-width="2"/>
+<path d="M 177 190 L 87.62 116.06 A 116 116 0 0 1 177 74 Z" fill="#0ea5e9" stroke="#ffffff" stroke-width="2"/>
+<circle cx="177" cy="190" r="60" fill="#ffffff"/>
+<text x="177" y="195" text-anchor="middle" font-family="Cairo, Tahoma, Arial, sans-serif" font-size="14" font-weight="bold" fill="#0f172a">100</text>
+<rect x="486" y="73" width="14" height="14" rx="3" fill="#e65c1a"/>
+<text x="476" y="84" text-anchor="start" font-family="Cairo, Tahoma, Arial, sans-serif" font-size="13" fill="#1e293b">الذكاء الاصطناعي (38%)</text>
+<rect x="486" y="103" width="14" height="14" rx="3" fill="#091d37"/>
+<text x="476" y="114" text-anchor="start" font-family="Cairo, Tahoma, Arial, sans-serif" font-size="13" fill="#1e293b">تطبيقات الويب (28%)</text>
+<rect x="486" y="133" width="14" height="14" rx="3" fill="#10b981"/>
+<text x="476" y="144" text-anchor="start" font-family="Cairo, Tahoma, Arial, sans-serif" font-size="13" fill="#1e293b">إنترنت الأشياء (20%)</text>
+<rect x="486" y="163" width="14" height="14" rx="3" fill="#0ea5e9"/>
+<text x="476" y="174" text-anchor="start" font-family="Cairo, Tahoma, Arial, sans-serif" font-size="13" fill="#1e293b">علوم البيانات (14%)</text>
+</svg>

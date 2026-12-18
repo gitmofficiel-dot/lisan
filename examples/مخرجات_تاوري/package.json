@@ -1,0 +1,13 @@
+{
+  "name": "org-lisan-dashboard-desktop",
+  "version": "1.0.0",
+  "description": "تطبيق سطح مكتب لوحة تحكم لسان الحديثة المصدّر من لغة البرمجة العربية لسان",
+  "private": true,
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0"
+  }
+}

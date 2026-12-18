@@ -98,6 +98,7 @@ impl<'a> FunctionWriter<'a> {
         self.instruction(format!("{} = fcmp ord double {}, {}",is_finite,index.operand,index.operand));
         let integral=self.new_reg();
         self.instruction(format!("{} = call double @llvm.floor.f64(double {})",integral,index.operand));
+        self.module.intrinsics.insert("floor".into());
         let is_int=self.new_reg();self.instruction(format!("{} = fcmp oeq double {}, {}",is_int,index.operand,integral));
         let positive=self.new_reg();self.instruction(format!("{} = fcmp oge double {}, 0.0",positive,index.operand));
         let len_float=self.new_reg();self.instruction(format!("{} = uitofp i64 {} to double",len_float,len));
@@ -341,6 +342,43 @@ impl<'a> FunctionWriter<'a> {
                         self.instruction(format!("{} = call double @llvm.pow.f64(double {}, double {})",reg,base.operand,exp.operand));
                         self.module.needs_pow = true;
                         return Ok(Value{ty:Type::Number,operand:reg});
+                    }
+                    "مدى" if (1..=3).contains(&args.len())=>{
+                        let mut params=Vec::new();
+                        for arg in args {let v=self.generate_expr(arg)?;self.requires(&v,Type::Number,"معامل مدى")?;params.push(v.operand);}
+                        let (start,end,step)=match params.len(){1=>("0.0".to_string(),params[0].clone(),"1.0".to_string()),2=>(params[0].clone(),params[1].clone(),"1.0".to_string()),_=>(params[0].clone(),params[1].clone(),params[2].clone())};
+                        let step_good=self.new_reg();self.instruction(format!("{} = fcmp une double {}, 0.0",step_good,step));
+                        self.reject_unless(step_good,"خطأ: خطوة مدى لا يجوز أن تكون صفرًا");
+                        let diff=self.new_reg();self.instruction(format!("{} = fsub double {}, {}",diff,end,start));
+                        let quot=self.new_reg();self.instruction(format!("{} = fdiv double {}, {}",quot,diff,step));
+                        let ceiled=self.new_reg();self.instruction(format!("{} = call double @llvm.ceil.f64(double {})",ceiled,quot));
+                        self.module.intrinsics.insert("ceil".into());
+                        let positive=self.new_reg();self.instruction(format!("{} = fcmp ogt double {}, 0.0",positive,ceiled));
+                        let count_f=self.new_reg();self.instruction(format!("{} = select i1 {}, double {}, double 0.0",count_f,positive,ceiled));
+                        let count=self.new_reg();self.instruction(format!("{} = fptoui double {} to i64",count,count_f));
+                        let slots=self.new_reg();self.instruction(format!("{} = icmp ugt i64 {}, 0",slots,count));
+                        let capacity=self.new_reg();self.instruction(format!("{} = select i1 {}, i64 {}, i64 1",capacity,slots,count));
+                        let bytes=self.new_reg();self.instruction(format!("{} = mul i64 {}, 8",bytes,capacity));
+                        let data=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",data,bytes));
+                        let idx_ptr=self.new_reg();self.entry_alloca(format!("{} = alloca i64",idx_ptr));
+                        self.instruction(format!("store i64 0, ptr {}",idx_ptr));
+                        let cond=self.new_label("rangev.cond");let body=self.new_label("rangev.body");let done=self.new_label("rangev.end");
+                        self.branch(&cond);self.label(&cond);
+                        let cur=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",cur,idx_ptr));
+                        let test=self.new_reg();self.instruction(format!("{} = icmp ult i64 {}, {}",test,cur,count));
+                        self.instruction(format!("br i1 {}, label %{}, label %{}",test,body,done));self.terminated=true;
+                        self.label(&body);
+                        let cur_f=self.new_reg();self.instruction(format!("{} = uitofp i64 {} to double",cur_f,cur));
+                        let scaled=self.new_reg();self.instruction(format!("{} = fmul double {}, {}",scaled,cur_f,step));
+                        let item=self.new_reg();self.instruction(format!("{} = fadd double {}, {}",item,start,scaled));
+                        let slot=self.new_reg();self.instruction(format!("{} = getelementptr double, ptr {}, i64 {}",slot,data,cur));
+                        self.instruction(format!("store double {}, ptr {}",item,slot));
+                        let next=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",next,cur));
+                        self.instruction(format!("store i64 {}, ptr {}",next,idx_ptr));
+                        self.branch(&cond);self.label(&done);
+                        let first=self.new_reg();self.instruction(format!("{} = insertvalue {{ i64, ptr }} poison, i64 {}, 0",first,count));
+                        let built=self.new_reg();self.instruction(format!("{} = insertvalue {{ i64, ptr }} {}, ptr {}, 1",built,first,data));
+                        return Ok(Value{ty:Type::NumberList,operand:built});
                     }
                     "مجموع" if args.len()==1=>{
                         let list=self.generate_expr(&args[0])?;

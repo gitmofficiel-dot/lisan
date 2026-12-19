@@ -865,7 +865,7 @@ impl<'a> FunctionWriter<'a> {
                                 let fmin=self.new_reg();self.instruction(format!("{} = load double, ptr {}",fmin,mn));
                                 let fmax=self.new_reg();self.instruction(format!("{} = load double, ptr {}",fmax,mx));
                                 let span=self.new_reg();self.instruction(format!("{} = fsub double {}, {}",span,fmax,fmin));
-                                let out=self.new_reg();self.instruction(format!("{} = select i1 {}, double {}, double 0.0",out,empty,span));
+                                let out=self.new_reg();self.instruction(format!("{} = select i1 {}, double 0.0, double {}",out,empty,span));
                                 return Ok(Value{ty:Type::Number,operand:out});
                             }
                             self.requires(&single,Type::Number,"معامل مدى")?;

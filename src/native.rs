@@ -161,13 +161,12 @@ impl<'a> FunctionWriter<'a> {
         let gep=self.new_reg();self.instruction(format!("{} = getelementptr {}, ptr {}, i64 {}",gep,elem,data,pos));
         Ok(gep)
     }
-    fn build_text_list(&mut self,items:&[Expr])->Result<Value,String> {
+    fn build_text_list(&mut self,items:&[Value])->Result<Value,String> {
         if items.len()>100_000{return Err("تجاوزت القائمة الحد الأقصى المسموح".into());}
         let cap=items.len().max(1);
         let arr=self.new_reg(); self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",arr,cap*8));
-        for (idx,element) in items.iter().enumerate(){
-            let item=self.generate_expr(element)?;
-            self.requires(&item,Type::Text,"عنصر القائمة")?;
+        for (idx,item) in items.iter().enumerate(){
+            self.requires(item,Type::Text,"عنصر القائمة")?;
             let addr=self.new_reg(); self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",addr,arr,idx));
             self.instruction(format!("store ptr {}, ptr {}",item.operand,addr));
         }
@@ -175,13 +174,12 @@ impl<'a> FunctionWriter<'a> {
         let second=self.new_reg(); self.instruction(format!("{} = insertvalue {{ i64, ptr }} {}, ptr {}, 1",second,first,arr));
         Ok(Value{ty:Type::TextList,operand:second})
     }
-    fn build_numeric_list(&mut self,items:&[Expr])->Result<Value,String> {
+    fn build_numeric_list(&mut self,items:&[Value])->Result<Value,String> {
         if items.len()>100_000{return Err("تجاوزت القائمة الحد الأقصى المسموح".into());}
         let cap=items.len().max(1);
         let arr=self.new_reg();let byte_size = cap * 8; self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})", arr, byte_size));
-        for (idx,element) in items.iter().enumerate(){
-            let item=self.generate_expr(element)?;
-            self.requires(&item,Type::Number,"عنصر القائمة")?;
+        for (idx,item) in items.iter().enumerate(){
+            self.requires(item,Type::Number,"عنصر القائمة")?;
             let addr=self.new_reg();self.instruction(format!("{} = getelementptr [{} x double], ptr {}, i64 0, i64 {}",addr,cap,arr,idx));
             self.instruction(format!("store double {}, ptr {}",item.operand,addr));
         }
@@ -581,8 +579,12 @@ impl<'a> FunctionWriter<'a> {
                 Ok(Value {ty:Type::Text,operand:format!("@{}",sym)})
             }
             Expr::List(items)=>{
-                let is_text=items.first().map(|e| matches!(e.unwrap_spanned(), Expr::Text(_))).unwrap_or(false);
-                if is_text { self.build_text_list(items) } else { self.build_numeric_list(items) }
+                let mut values:Vec<Value>=Vec::with_capacity(items.len());
+                for element in items { values.push(self.generate_expr(element)?); }
+                if values.is_empty() { self.build_numeric_list(&values) }
+                else if values.iter().all(|v| v.ty==Type::Text) { self.build_text_list(&values) }
+                else if values.iter().all(|v| v.ty==Type::Number) { self.build_numeric_list(&values) }
+                else { Err("نوع قائمة الحقل غير مدعوم".into()) }
             }
             Expr::Map(pairs)=>{
                 let count=pairs.len();

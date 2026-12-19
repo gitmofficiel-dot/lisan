@@ -42,6 +42,15 @@ fn run_with_timeout(exe: &Path, limit: Duration) -> Option<String> {
 
 #[test]
 fn interpreter_and_native_agree() {
+    // المفسّر يحتاج مكدسًا كبيرًا على بعض الأمثلة، كما في اختبار التغطية.
+    let worker = std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(run_all)
+        .expect("spawn");
+    worker.join().expect("diff thread");
+}
+
+fn run_all() {
     if Command::new("clang").arg("--version").output().is_err() {
         eprintln!("تخطٍ: clang غير متوفر، لا يمكن مقارنة الخرج الأصلي");
         return;

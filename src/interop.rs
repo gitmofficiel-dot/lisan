@@ -1353,7 +1353,7 @@ pub fn build_python_file(_input: &Path, _output: Option<&Path>) -> Result<PathBu
 }
 
 fn is_interop_stdlib_name(name: &str) -> bool {
-    let trimmed = name.trim().strip_suffix(".lsn").unwrap_or(name.trim());
+    let trimmed = crate::modules::strip_source_ext(name);
     let norm = crate::diagnostics::normalize_arabic(trimmed);
     matches!(
         norm.as_str(),

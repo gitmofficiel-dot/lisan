@@ -9,7 +9,7 @@ const MAX_SOURCE_BYTES: u64 = 2_000_000;
 
 /// التحقق مما إذا كان اسم الوحدة يشير إلى مكتبة قياسية مدمجة في لسان
 pub fn resolve_builtin_module(name: &str) -> Option<&'static str> {
-    let trimmed = name.trim().strip_suffix(".lsn").unwrap_or(name.trim());
+    let trimmed = crate::modules::strip_source_ext(name);
     let norm = crate::diagnostics::normalize_arabic(trimmed);
     match norm.as_str() {
         "اردوينو" | "arduino" => Some(crate::arduino::STDLIB_ARDUINO),
@@ -159,11 +159,20 @@ fn validate_no_nested_imports(stmt: &Stmt) -> Result<(), String> {
 
 /// صيغ ملفات المصدر المعتمدة: `.lsn` (الأصلية) و`.lisan` (الصيغة الرسمية الإضافية).
 /// لإضافة صيغة جديدة مستقبلًا يكفي توسيع هذه القائمة.
-pub const SOURCE_EXTENSIONS: &[&str] = &["lsn", "lisan"];
+pub const SOURCE_EXTENSIONS: &[&str] = &["lsn", "lisan", "لسان"];
 
 /// هل الامتداد (دون نقطة) صيغة مصدر للسان؟
 pub fn is_source_ext(ext: &str) -> bool {
     SOURCE_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e))
+}
+
+/// إزالة أي صيغة مصدر معتمدة من نهاية الاسم (مع النقطة).
+pub fn strip_source_ext(name: &str) -> &str {
+    let trimmed = name.trim();
+    for ext in SOURCE_EXTENSIONS {
+        if let Some(stem) = trimmed.strip_suffix(&format!(".{}", ext)) { return stem; }
+    }
+    trimmed
 }
 
 /// هل اسم الملف أو مساره ينتهي بصيغة مصدر للسان؟

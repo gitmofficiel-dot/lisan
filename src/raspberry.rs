@@ -1394,7 +1394,7 @@ fn emit_python_program(statements: &[Stmt]) -> Result<String, String> {
 }
 
 fn is_raspberry_builtin_module(name: &str) -> bool {
-    let trimmed = name.trim().strip_suffix(".lsn").unwrap_or(name.trim());
+    let trimmed = crate::modules::strip_source_ext(name);
     let norm = crate::diagnostics::normalize_arabic(trimmed);
     matches!(
         norm.as_str(),

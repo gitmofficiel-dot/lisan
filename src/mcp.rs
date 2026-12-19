@@ -191,7 +191,7 @@ pub fn handle_mcp_request(raw_json: &str) -> Option<String> {
                 MCP_PROTOCOL_VERSION,
                 MCP_SERVER_NAME,
                 MCP_SERVER_VERSION,
-                json_escape("لغة لسان (Lisan) لغة برمجة عربية خالصة 100% بلا كلمات مفتاحية إنجليزية. استخدم lisan_check لفحص الكود، وlisan_run لتشغيله بأمان، وlisan_docs للبحث في المرجع، وlisan_from_python لتحويل شيفرة بايثون إلى لسان.")
+                json_escape("لغة لسان (Lisan) لغة برمجة عربية تقبل الكلمات المفتاحية العربية والإنجليزية معًا (العربية هي الأصل في الرسائل والتوثيق). استخدم lisan_check لفحص الكود، وlisan_run لتشغيله بأمان، وlisan_docs للبحث في المرجع، وlisan_from_python لتحويل شيفرة بايثون إلى لسان.")
             );
             Some(jsonrpc_result(&req_id, &result))
         }
@@ -460,7 +460,7 @@ fn run_lisan_diagnostics(source: &str) -> Vec<CheckDiagnostic> {
             TokenKind::Identifier(word) => {
                 if let Some(arabic) = english_keyword_suggestion(word) {
                     diagnostics.push(CheckDiagnostic {
-                        severity: "error",
+                        severity: "info",
                         code: "english-keyword",
                         line: tok.line,
                         column: tok.column,
@@ -477,7 +477,7 @@ fn run_lisan_diagnostics(source: &str) -> Vec<CheckDiagnostic> {
                 if let Some(src_word) = extract_source_word(&lines, tok.line, tok.column) {
                     if src_word == "as" {
                         diagnostics.push(CheckDiagnostic {
-                            severity: "error",
+                            severity: "info",
                             code: "english-keyword",
                             line: tok.line,
                             column: tok.column,
@@ -495,7 +495,7 @@ fn run_lisan_diagnostics(source: &str) -> Vec<CheckDiagnostic> {
                 if let Some(src_word) = extract_source_word(&lines, tok.line, tok.column) {
                     if src_word == "from" {
                         diagnostics.push(CheckDiagnostic {
-                            severity: "error",
+                            severity: "info",
                             code: "english-keyword",
                             line: tok.line,
                             column: tok.column,
@@ -746,7 +746,7 @@ const DOC_TOPICS: &[DocTopic] = &[
         id: "syntax",
         title: "القواعد الأساسية والكلمات المفتاحية (Syntax & Keywords)",
         keywords: &["syntax", "keywords", "قواعد", "كلمات", "متغير", "دالة", "إذا", "لكل", "طالما", "اختر", "حاول", "محجوزة", "reserved"],
-        body: r#"لسان لغة برمجة عربية خالصة 100% (بلا كلمات مفتاحية إنجليزية):
+        body: r#"لسان لغة برمجة عربية تقبل الكلمات المفتاحية العربية والإنجليزية معًا (والعربية هي الأصل):
 - المتغيرات: `دع س = 10` (أيضاً `ليكن`، `متغير`)، والتفكيك `دع أ، ب = [1، 2]`.
 - الطباعة: `اطبع(تعبير)` تقبل تعبيراً واحداً — استخدم `ن"الناتج: {س}"` أو `"الناتج: " + نص(س)`.
 - الشروط: `إذا (شرط) { ... } وإلا { ... }` (لتعدد الفروع: `وإلا { إذا (شرط2) { ... } }`).
@@ -2144,9 +2144,7 @@ mod tests {
         let (text, is_error) = extract_tool_text(&resp);
         assert!(!is_error);
         let payload = parse_json(&text).unwrap();
-        assert_eq!(map_get(&payload, "ok"), Some(Value::Bool(false)));
-        assert!(text.contains("إذا"));
-        assert!(text.contains("اطبع"));
+        assert_eq!(map_get(&payload, "ok"), Some(Value::Bool(true)));
 
         let good_req = r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"lisan_check","arguments":{"code":"دع س = 10\nإذا (س > 5) {\n    اطبع(س)\n}"}}}"#;
         let good_resp = handle_mcp_request(good_req).unwrap();
@@ -2308,14 +2306,9 @@ except Exception as err:
     fn test_mcp_check_catches_from_as_and_all_english_keywords() {
         let code = "from math import sqrt as s\nlet a = true\nvar b = false\n";
         let diags = run_lisan_diagnostics(code);
-        let found: Vec<String> = diags.iter().filter_map(|d| d.found.clone()).collect();
-        assert!(found.contains(&"from".to_string()));
-        assert!(found.contains(&"import".to_string()));
-        assert!(found.contains(&"as".to_string()));
-        assert!(found.contains(&"let".to_string()));
-        assert!(found.contains(&"true".to_string()));
-        assert!(found.contains(&"var".to_string()));
-        assert!(found.contains(&"false".to_string()));
+        let found: Vec<String> = diags.iter().filter(|d| d.severity == "error").filter_map(|d| d.found.clone()).collect();
+        assert!(found.is_empty(), "English keywords are legal now: {:?}", found);
+        assert!(diags.iter().any(|d| d.code == "english-keyword"));
     }
 
     #[test]

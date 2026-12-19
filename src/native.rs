@@ -1046,7 +1046,10 @@ impl<'a> FunctionWriter<'a> {
                         self.branch(&c2);
                         self.label(&e2);
                         let ss=self.new_reg();self.instruction(format!("{} = load double, ptr {}",ss,ss_ptr));
-                        let variance=self.new_reg();self.instruction(format!("{} = fdiv double {}, {}",variance,ss,lenf));
+                        let two=self.new_reg();self.instruction(format!("{} = icmp ugt i64 {}, 1",two,length));
+                        self.reject_unless(two,"خطأ: الانحراف المعياري يتطلب عنصرين على الأقل");
+                        let nm1=self.new_reg();self.instruction(format!("{} = fsub double {}, 1.0",nm1,lenf));
+                        let variance=self.new_reg();self.instruction(format!("{} = fdiv double {}, {}",variance,ss,nm1));
                         self.module.intrinsics.insert("sqrt".into());
                         let sd=self.new_reg();self.instruction(format!("{} = call double @llvm.sqrt.f64(double {})",sd,variance));
                         return Ok(Value{ty:Type::Number,operand:sd});

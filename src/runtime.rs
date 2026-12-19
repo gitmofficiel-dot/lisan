@@ -3501,10 +3501,10 @@ fn web_server_builtin(args: Vec<Value>) -> Result<Value, String> {
     let req_limit = if args.len() > 2 {
         match &args[2] {
             Value::Number(n) => *n as i64,
-            _ => 1,
+            _ => 0,
         }
     } else {
-        1
+        0
     };
 
     use std::io::{Read, Write};
@@ -4496,4 +4496,48 @@ fn csv_encode(args: Vec<Value>) -> Result<Value, String> {
         }
     }
     Ok(Value::Text(out))
+}
+
+#[cfg(test)]
+mod web_server_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn hit(port: u16) -> String {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        stream.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("write");
+        let mut response = String::new();
+        let mut reader = stream.take(8192);
+        let _ = reader.read_to_string(&mut response);
+        response
+    }
+
+    #[test]
+    fn default_serves_more_than_one_request() {
+        let port = 18321u16;
+        std::thread::spawn(move || {
+            let args = vec![Value::Number(port as f64), Value::map(vec![("/".to_string(), Value::Text("<h1>مرحبا</h1>".to_string()))])];
+            let _ = web_server_builtin(args);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let first = hit(port);
+        assert!(first.starts_with("HTTP/1.1 200"), "first response: {:?}", first);
+        let second = hit(port);
+        assert!(second.starts_with("HTTP/1.1 200"), "second response: {:?}", second);
+        assert!(second.contains("مرحبا"), "body: {:?}", second);
+    }
+
+    #[test]
+    fn explicit_limit_is_honoured() {
+        let port = 18322u16;
+        let handle = std::thread::spawn(move || {
+            let args = vec![Value::Number(port as f64), Value::map(vec![("/".to_string(), Value::Text("<h1>مرحبا</h1>".to_string()))]), Value::Number(1.0)];
+            let _ = web_server_builtin(args);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let first = hit(port);
+        assert!(first.starts_with("HTTP/1.1 200"), "first response: {:?}", first);
+        handle.join().expect("server thread finishes after one request");
+        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "server should be closed after its limit");
+    }
 }

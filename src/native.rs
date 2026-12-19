@@ -1370,7 +1370,8 @@ impl<'a> FunctionWriter<'a> {
                         let first_floor=self.new_reg();self.instruction(format!("{} = call double @llvm.floor.f64(double {})",first_floor,first.operand));
                         self.module.intrinsics.insert("floor".into());
                         let first_ok=self.new_reg();self.instruction(format!("{} = fcmp oeq double {}, {}",first_ok,first.operand,first_floor));
-                        let last_ok=self.new_reg();self.instruction(format!("{} = fcmp oeq double {}, {}",last_ok,last.operand,first_floor));
+                        let last_floor=self.new_reg();self.instruction(format!("{} = call double @llvm.floor.f64(double {})",last_floor,last.operand));
+                        let last_ok=self.new_reg();self.instruction(format!("{} = fcmp oeq double {}, {}",last_ok,last.operand,last_floor));
                         let ints=self.new_reg();self.instruction(format!("{} = and i1 {}, {}",ints,first_ok,last_ok));
                         self.reject_unless(ints,"خطأ: حدود اقتطع يجب أن تكون أعدادًا صحيحة");
                         let non_negative=self.new_reg();self.instruction(format!("{} = fcmp oge double {}, 0.0",non_negative,first.operand));

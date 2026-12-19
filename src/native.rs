@@ -109,8 +109,7 @@ impl<'a> FunctionWriter<'a> {
             }
             Type::Number => {
                 let ptr=self.new_reg();
-                self.instruction(format!("{} = call ptr @lisan_alloc(i64 64)",ptr));
-                self.instruction(format!("call i32 (ptr, i64, ptr, ...) @snprintf(ptr {}, i64 64, ptr @.number_text_format, double {})",ptr,value.operand));
+                self.instruction(format!("{} = call ptr @lisan_num_text(double {})",ptr,value.operand));
                 Ok(Value{ty:Type::Text,operand:ptr})
             }
             Type::NumberList | Type::TextList => self.list_to_text(&value),
@@ -282,7 +281,7 @@ impl<'a> FunctionWriter<'a> {
     fn json_text(&mut self, value:&Value) -> Result<Value,String> {
         match value.ty {
             Type::Dynamic=>{let r=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_json(ptr {})",r,value.operand));Ok(Value{ty:Type::Text,operand:r})}
-            Type::Number=>{let b=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 64)",b));self.instruction(format!("call i32 (ptr, i64, ptr, ...) @snprintf(ptr {}, i64 64, ptr @.number_text_format, double {})",b,value.operand));Ok(Value{ty:Type::Text,operand:b})}
+            Type::Number=>{let b=self.new_reg();self.instruction(format!("{} = call ptr @lisan_num_text(double {})",b,value.operand));Ok(Value{ty:Type::Text,operand:b})}
             Type::Boolean=>{let r=self.new_reg();self.instruction(format!("{} = select i1 {}, ptr @.json_true, ptr @.json_false",r,value.operand));Ok(Value{ty:Type::Text,operand:r})}
             Type::Text=>{
                 let len=self.new_reg();self.instruction(format!("{} = call i64 @strlen(ptr {})",len,value.operand));
@@ -415,8 +414,7 @@ impl<'a> FunctionWriter<'a> {
         } else {
             let slot=self.new_reg();self.instruction(format!("{} = getelementptr double, ptr {}, i64 {}",slot,data,mi));
             let num=self.new_reg();self.instruction(format!("{} = load double, ptr {}",num,slot));
-            let buf=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 64)",buf));
-            self.instruction(format!("call i32 (ptr, i64, ptr, ...) @snprintf(ptr {}, i64 64, ptr @.number_text_format, double {})",buf,num));
+            let buf=self.new_reg();self.instruction(format!("{} = call ptr @lisan_num_text(double {})",buf,num));
             let len=self.new_reg();self.instruction(format!("{} = call i64 @strlen(ptr {})",len,buf));
             len
         };
@@ -457,8 +455,7 @@ impl<'a> FunctionWriter<'a> {
         } else {
             let slot=self.new_reg();self.instruction(format!("{} = getelementptr double, ptr {}, i64 {}",slot,data,fi));
             let num=self.new_reg();self.instruction(format!("{} = load double, ptr {}",num,slot));
-            let tmp=self.new_reg();self.instruction(format!("{} = call ptr @lisan_alloc(i64 64)",tmp));
-            self.instruction(format!("call i32 (ptr, i64, ptr, ...) @snprintf(ptr {}, i64 64, ptr @.number_text_format, double {})",tmp,num));
+            let tmp=self.new_reg();self.instruction(format!("{} = call ptr @lisan_num_text(double {})",tmp,num));
             let t2=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr {})",t2,buffer,tmp));
         }
         let fnext=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",fnext,fi));
@@ -1434,7 +1431,7 @@ impl<'a> FunctionWriter<'a> {
                         let v=self.generate_expr(&args[0])?;
                         match v.ty {
                             Type::Text=>self.instruction(format!("call i32 @puts(ptr {})",v.operand)),
-                            Type::Number=>self.instruction(format!("call i32 (ptr, ...) @printf(ptr @.number_format, double {})",v.operand)),
+                            Type::Number=>{let t=self.new_reg();self.instruction(format!("{} = call ptr @lisan_num_text(double {})",t,v.operand));self.instruction(format!("call i32 @puts(ptr {})",t));}
                             Type::Dynamic=>{let t=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_as_text(ptr {})",t,v.operand));self.instruction(format!("call i32 @puts(ptr {})",t));}
                             _=>return Err("تسلسلي_اطبع تدعم النصوص والأعداد في المترجم الأصلي".into()),
                         }
@@ -2093,7 +2090,7 @@ impl<'a> FunctionWriter<'a> {
             Stmt::Print(e)=>{
                 let value=self.generate_expr(e)?;
                 match value.ty {
-                    Type::Number=>self.instruction(format!("call i32 (ptr, ...) @printf(ptr @.number_format, double {})",value.operand)),
+                    Type::Number=>{let t=self.new_reg();self.instruction(format!("{} = call ptr @lisan_num_text(double {})",t,value.operand));self.instruction(format!("call i32 @puts(ptr {})",t));}
                     Type::Text=>self.instruction(format!("call i32 @puts(ptr {})",value.operand)),
                     Type::NumberList=>return Err("اطبع لا تدعم طباعة قائمة كاملة مباشرة؛ استخدم لكل".into()),
                     Type::TextList=>return Err("اطبع لا تدعم طباعة قائمة نصوص مباشرة؛ استخدم لكل".into()),
@@ -2262,6 +2259,12 @@ declare i64 @fread(ptr, i64, i64, ptr)\ndeclare ptr @strcat(ptr, ptr)\ndeclare i
     ir.push_str("define internal double @lisan_value_as_num(ptr %v) {\nentry:\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  %tag = load i64, ptr %tp\n  %isnum = icmp eq i64 %tag, 1\n  br i1 %isnum, label %ok, label %bad\nok:\n  %np = getelementptr %value, ptr %v, i32 0, i32 1\n  %n = load double, ptr %np\n  ret double %n\nbad:\n  call i32 @puts(ptr @.not_number_text)\n  call void @exit(i32 1)\n  unreachable\n}\n");
     ir.push_str("define internal ptr @lisan_value_as_text(ptr %v) {\nentry:\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  %tag = load i64, ptr %tp\n  %istext = icmp eq i64 %tag, 2\n  br i1 %istext, label %txt, label %num\ntxt:\n  %pp = getelementptr %value, ptr %v, i32 0, i32 2\n  %s = load ptr, ptr %pp\n  ret ptr %s\nnum:\n  %isnum = icmp eq i64 %tag, 1\n  br i1 %isnum, label %fmt, label %empty\nfmt:\n  %np = getelementptr %value, ptr %v, i32 0, i32 1\n  %n = load double, ptr %np\n  %buf = call ptr @lisan_alloc(i64 64)\n  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.number_text_format, double %n)\n  ret ptr %buf\nempty:\n  %e = call ptr @lisan_alloc(i64 1)\n  store i8 0, ptr %e\n  ret ptr %e\n}\n");
     ir.push_str("define internal ptr @lisan_value_json(ptr %v) {\nentry:\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  %tag = load i64, ptr %tp\n  %istext = icmp eq i64 %tag, 2\n  br i1 %istext, label %txt, label %num\ntxt:\n  %pp = getelementptr %value, ptr %v, i32 0, i32 2\n  %s = load ptr, ptr %pp\n  %len = call i64 @strlen(ptr %s)\n  %room = add i64 %len, 3\n  %buf = call ptr @lisan_alloc(i64 %room)\n  store i8 34, ptr %buf\n  %dst = getelementptr i8, ptr %buf, i64 1\n  %copied = call ptr @memcpy(ptr %dst, ptr %s, i64 %len)\n  %closeoff = add i64 %len, 1\n  %closep = getelementptr i8, ptr %buf, i64 %closeoff\n  store i8 34, ptr %closep\n  %endoff = add i64 %len, 2\n  %endp = getelementptr i8, ptr %buf, i64 %endoff\n  store i8 0, ptr %endp\n  ret ptr %buf\nnum:\n  %isnum = icmp eq i64 %tag, 1\n  br i1 %isnum, label %fmt, label %nul\nfmt:\n  %np = getelementptr %value, ptr %v, i32 0, i32 1\n  %n = load double, ptr %np\n  %nbuf = call ptr @lisan_alloc(i64 64)\n  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %nbuf, i64 64, ptr @.number_text_format, double %n)\n  ret ptr %nbuf\nnul:\n  %nb = call ptr @lisan_alloc(i64 5)\n  store i8 110, ptr %nb\n  %n1 = getelementptr i8, ptr %nb, i64 1\n  store i8 117, ptr %n1\n  %n2 = getelementptr i8, ptr %nb, i64 2\n  store i8 108, ptr %n2\n  %n3 = getelementptr i8, ptr %nb, i64 3\n  store i8 108, ptr %n3\n  %n4 = getelementptr i8, ptr %nb, i64 4\n  store i8 0, ptr %n4\n  ret ptr %nb\n}\n");
+    ir.push_str("define internal ptr @lisan_num_text(double %v) {\nentry:\n  %buf = call ptr @lisan_alloc(i64 64)\n  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.num_fmt15, double %v)\n  %r15 = call double @strtod(ptr %buf, ptr null)\n  %ok15 = fcmp oeq double %r15, %v\n  br i1 %ok15, label %done, label %try16\ntry16:\n  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.num_fmt16, double %v)\n  %r16 = call double @strtod(ptr %buf, ptr null)\n  %ok16 = fcmp oeq double %r16, %v\n  br i1 %ok16, label %done, label %try17\ntry17:\n  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.num_fmt17, double %v)\n  br label %done\ndone:\n  ret ptr %buf\n}\n");
+    for fmt in ["%.15g","%.16g","%.17g"] {
+        let mut bytes=fmt.as_bytes().to_vec();bytes.push(0);
+        let sym=format!("@.num_fmt{}",fmt[2..4].to_string());
+        ir.push_str(&format!("{} = private constant [{} x i8] c\"{}\"\n",sym,bytes.len(),escape_llvm(&bytes)));
+    }
     let text_fmt=b"%.15g\0";
     ir.push_str(&format!("@.number_text_format = private constant [{} x i8] c\"{}\"\n",text_fmt.len(),escape_llvm(text_fmt)));
     let number_fmt=b"%.15g\n\0";

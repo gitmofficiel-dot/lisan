@@ -824,7 +824,55 @@ impl<'a> FunctionWriter<'a> {
                     }
                     "مدى" if (1..=3).contains(&args.len())=>{
                         let mut params=Vec::new();
-                        for arg in args {let v=self.generate_expr(arg)?;self.requires(&v,Type::Number,"معامل مدى")?;params.push(v.operand);}
+                        if args.len()==1 {
+                            let single=self.generate_expr(&args[0])?;
+                            if single.ty==Type::NumberList {
+                                let (len,data)=self.list_length_and_data(&single);
+                                let mn=self.new_reg();self.entry_alloca(format!("{} = alloca double",mn));
+                                let mx=self.new_reg();self.entry_alloca(format!("{} = alloca double",mx));
+                                let ix=self.new_reg();self.entry_alloca(format!("{} = alloca i64",ix));
+                                let res=self.new_reg();self.entry_alloca(format!("{} = alloca double",res));
+                                self.instruction(format!("store double 0.0, ptr {}",res));
+                                let empty=self.new_reg();self.instruction(format!("{} = icmp eq i64 {}, 0",empty,len));
+                                let body=self.new_label("rng.body");let loop_l=self.new_label("rng.loop");let fin=self.new_label("rng.fin");
+                                self.instruction(format!("br i1 {}, label %{}, label %{}",empty,fin,body));self.terminated=true;
+                                self.label(&body);
+                                let f0=self.new_reg();self.instruction(format!("{} = load double, ptr {}",f0,data));
+                                self.instruction(format!("store double {}, ptr {}",f0,mn));
+                                self.instruction(format!("store double {}, ptr {}",f0,mx));
+                                self.instruction(format!("store i64 0, ptr {}",ix));
+                                self.branch(&loop_l);
+                                self.label(&loop_l);
+                                let i=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",i,ix));
+                                let over=self.new_reg();self.instruction(format!("{} = icmp uge i64 {}, {}",over,i,len));
+                                let step_l=self.new_label("rng.step");
+                                self.instruction(format!("br i1 {}, label %{}, label %{}",over,fin,step_l));self.terminated=true;
+                                self.label(&step_l);
+                                let p=self.new_reg();self.instruction(format!("{} = getelementptr double, ptr {}, i64 {}",p,data,i));
+                                let val=self.new_reg();self.instruction(format!("{} = load double, ptr {}",val,p));
+                                let cmin=self.new_reg();self.instruction(format!("{} = load double, ptr {}",cmin,mn));
+                                let cmax=self.new_reg();self.instruction(format!("{} = load double, ptr {}",cmax,mx));
+                                let ltm=self.new_reg();self.instruction(format!("{} = fcmp olt double {}, {}",ltm,val,cmin));
+                                let newmin=self.new_reg();self.instruction(format!("{} = select i1 {}, double {}, double {}",newmin,ltm,val,cmin));
+                                self.instruction(format!("store double {}, ptr {}",newmin,mn));
+                                let gtm=self.new_reg();self.instruction(format!("{} = fcmp ogt double {}, {}",gtm,val,cmax));
+                                let newmax=self.new_reg();self.instruction(format!("{} = select i1 {}, double {}, double {}",newmax,gtm,val,cmax));
+                                self.instruction(format!("store double {}, ptr {}",newmax,mx));
+                                let i1=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",i1,i));
+                                self.instruction(format!("store i64 {}, ptr {}",i1,ix));
+                                self.branch(&loop_l);
+                                self.label(&fin);
+                                let fmin=self.new_reg();self.instruction(format!("{} = load double, ptr {}",fmin,mn));
+                                let fmax=self.new_reg();self.instruction(format!("{} = load double, ptr {}",fmax,mx));
+                                let span=self.new_reg();self.instruction(format!("{} = fsub double {}, {}",span,fmax,fmin));
+                                let out=self.new_reg();self.instruction(format!("{} = select i1 {}, double {}, double 0.0",out,empty,span));
+                                return Ok(Value{ty:Type::Number,operand:out});
+                            }
+                            self.requires(&single,Type::Number,"معامل مدى")?;
+                            params.push(single.operand);
+                        } else {
+                            for arg in args {let v=self.generate_expr(arg)?;self.requires(&v,Type::Number,"معامل مدى")?;params.push(v.operand);}
+                        }
                         let (start,end,step)=match params.len(){1=>("0.0".to_string(),params[0].clone(),"1.0".to_string()),2=>(params[0].clone(),params[1].clone(),"1.0".to_string()),_=>(params[0].clone(),params[1].clone(),params[2].clone())};
                         let step_good=self.new_reg();self.instruction(format!("{} = fcmp une double {}, 0.0",step_good,step));
                         self.reject_unless(step_good,"خطأ: خطوة مدى لا يجوز أن تكون صفرًا");
@@ -1408,6 +1456,84 @@ impl<'a> FunctionWriter<'a> {
                         self.instruction(format!("store double {}, ptr {}",avg,res));
                         self.branch(&end_l);
                         self.label(&end_l);
+                        let out=self.new_reg();self.instruction(format!("{} = load double, ptr {}",out,res));
+                        return Ok(Value{ty:Type::Number,operand:out});
+                    }
+                    "منوال" if args.len()==1=>{
+                        let v=self.generate_expr(&args[0])?;
+                        self.requires(&v,Type::NumberList,"منوال")?;
+                        let (len,data)=self.list_length_and_data(&v);
+                        let sorted=self.new_reg();self.instruction(format!("{} = call ptr @lisan_sorted_copy(ptr {}, i64 {})",sorted,data,len));
+                        let res=self.new_reg();self.entry_alloca(format!("{} = alloca double",res));
+                        let best=self.new_reg();self.entry_alloca(format!("{} = alloca double",best));
+                        let bestc=self.new_reg();self.entry_alloca(format!("{} = alloca i64",bestc));
+                        let cur=self.new_reg();self.entry_alloca(format!("{} = alloca double",cur));
+                        let curc=self.new_reg();self.entry_alloca(format!("{} = alloca i64",curc));
+                        let idx=self.new_reg();self.entry_alloca(format!("{} = alloca i64",idx));
+                        let empty=self.new_reg();self.instruction(format!("{} = icmp eq i64 {}, 0",empty,len));
+                        let empty_l=self.new_label("mode.empty");let body=self.new_label("mode.body");let next_l=self.new_label("mode.next");
+                        let step_l=self.new_label("mode.step");let incr_l=self.new_label("mode.incr");let reset_l=self.new_label("mode.reset");
+                        let take_l=self.new_label("mode.take");let keep_l=self.new_label("mode.keep");let done_l=self.new_label("mode.done");let fin=self.new_label("mode.fin");
+                        self.instruction(format!("br i1 {}, label %{}, label %{}",empty,empty_l,body));self.terminated=true;
+                        self.label(&empty_l);
+                        self.instruction(format!("store double 0.0, ptr {}",res));
+                        self.branch(&fin);
+                        self.label(&body);
+                        let f0=self.new_reg();self.instruction(format!("{} = load double, ptr {}",f0,sorted));
+                        self.instruction(format!("store double {}, ptr {}",f0,cur));
+                        self.instruction(format!("store i64 1, ptr {}",curc));
+                        self.instruction(format!("store double {}, ptr {}",f0,best));
+                        self.instruction(format!("store i64 1, ptr {}",bestc));
+                        self.instruction(format!("store i64 1, ptr {}",idx));
+                        self.branch(&next_l);
+                        self.label(&next_l);
+                        let i=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",i,idx));
+                        let over=self.new_reg();self.instruction(format!("{} = icmp uge i64 {}, {}",over,i,len));
+                        self.instruction(format!("br i1 {}, label %{}, label %{}",over,done_l,step_l));self.terminated=true;
+                        self.label(&step_l);
+                        let p=self.new_reg();self.instruction(format!("{} = getelementptr double, ptr {}, i64 {}",p,sorted,i));
+                        let val=self.new_reg();self.instruction(format!("{} = load double, ptr {}",val,p));
+                        let cv=self.new_reg();self.instruction(format!("{} = load double, ptr {}",cv,cur));
+                        let same=self.new_reg();self.instruction(format!("{} = fcmp oeq double {}, {}",same,val,cv));
+                        self.instruction(format!("br i1 {}, label %{}, label %{}",same,incr_l,reset_l));self.terminated=true;
+                        self.label(&incr_l);
+                        let cc=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",cc,curc));
+                        let cc1=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",cc1,cc));
+                        self.instruction(format!("store i64 {}, ptr {}",cc1,curc));
+                        let i1=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",i1,i));
+                        self.instruction(format!("store i64 {}, ptr {}",i1,idx));
+                        self.branch(&next_l);
+                        self.label(&reset_l);
+                        let cc2=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",cc2,curc));
+                        let bc=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",bc,bestc));
+                        let better=self.new_reg();self.instruction(format!("{} = icmp ugt i64 {}, {}",better,cc2,bc));
+                        self.instruction(format!("br i1 {}, label %{}, label %{}",better,take_l,keep_l));self.terminated=true;
+                        self.label(&take_l);
+                        let cv2=self.new_reg();self.instruction(format!("{} = load double, ptr {}",cv2,cur));
+                        self.instruction(format!("store double {}, ptr {}",cv2,best));
+                        self.instruction(format!("store i64 {}, ptr {}",cc2,bestc));
+                        self.branch(&keep_l);
+                        self.label(&keep_l);
+                        self.instruction(format!("store double {}, ptr {}",val,cur));
+                        self.instruction(format!("store i64 1, ptr {}",curc));
+                        let i2=self.new_reg();self.instruction(format!("{} = add i64 {}, 1",i2,i));
+                        self.instruction(format!("store i64 {}, ptr {}",i2,idx));
+                        self.branch(&next_l);
+                        self.label(&done_l);
+                        let cc3=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",cc3,curc));
+                        let bc3=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",bc3,bestc));
+                        let lastbetter=self.new_reg();self.instruction(format!("{} = icmp ugt i64 {}, {}",lastbetter,cc3,bc3));
+                        let last_l=self.new_label("mode.last");let store_l=self.new_label("mode.store");
+                        self.instruction(format!("br i1 {}, label %{}, label %{}",lastbetter,last_l,store_l));self.terminated=true;
+                        self.label(&last_l);
+                        let cv3=self.new_reg();self.instruction(format!("{} = load double, ptr {}",cv3,cur));
+                        self.instruction(format!("store double {}, ptr {}",cv3,best));
+                        self.branch(&store_l);
+                        self.label(&store_l);
+                        let bv=self.new_reg();self.instruction(format!("{} = load double, ptr {}",bv,best));
+                        self.instruction(format!("store double {}, ptr {}",bv,res));
+                        self.branch(&fin);
+                        self.label(&fin);
                         let out=self.new_reg();self.instruction(format!("{} = load double, ptr {}",out,res));
                         return Ok(Value{ty:Type::Number,operand:out});
                     }

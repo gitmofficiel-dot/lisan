@@ -532,22 +532,35 @@ impl<'a> FunctionWriter<'a> {
             _=>None,
         }
     }
+    fn ensure_layout(&mut self, cid:usize, params:&HashMap<String,Type>) -> Result<(),String> {
+        if self.module.classes[cid].layout_done { return Ok(()); }
+        let mut fields: Vec<(String,Type)>=Vec::new();
+        if let Some(p)=self.module.classes[cid].parent {
+            self.ensure_layout(p,params)?;
+            fields=self.module.classes[p].fields.clone();
+        }
+        if let Some(ctor)=self.module.classes[cid].ctor.clone() {
+            let mut own: Vec<(String,Type)>=Vec::new();
+            for st in &ctor.body { collect_self_fields(st,params,&mut own)?; }
+            for (n,t) in own { if !fields.iter().any(|(f,_)|f==&n) { fields.push((n,t)); } }
+        }
+        self.module.classes[cid].fields=fields;
+        self.module.classes[cid].layout_done=true;
+        let types: Vec<String>=self.module.classes[cid].fields.iter().map(|(_,t)|t.llvm().to_string()).collect();
+        let def = if types.is_empty() { format!("%class.{} = type {{ i8 }}",cid) } else { format!("%class.{} = type {{ {} }}",cid,types.join(", ")) };
+        self.module.type_defs.push(def);
+        Ok(())
+    }
     fn instantiate(&mut self, cid:usize, args:&[Expr]) -> Result<Value,String> {
         let mut values=Vec::new(); for a in args {values.push(self.generate_expr(a)?);}
         let arg_types: Vec<Type> = values.iter().map(|v|v.ty).collect();
         let cname=self.module.classes[cid].name.clone();
-        if !self.module.classes[cid].layout_done {
+        {
             let ctor=self.module.classes[cid].ctor.clone().ok_or_else(||format!("الصنف '{}' لا يحتوي على دالة 'بناء'",cname))?;
             if ctor.params.len()-1 != arg_types.len() {return Err(format!("دالة بناء الصنف '{}' تتوقع {} معاملات",cname,ctor.params.len()-1));}
             let mut params: HashMap<String,Type>=HashMap::new();
             for (i,pname) in ctor.params.iter().enumerate() { if i>0 { params.insert(pname.clone(), arg_types[i-1]); } }
-            let mut fields: Vec<(String,Type)>=Vec::new();
-            for st in &ctor.body { collect_self_fields(st,&params,&mut fields)?; }
-            self.module.classes[cid].fields=fields;
-            self.module.classes[cid].layout_done=true;
-            let types: Vec<String>=self.module.classes[cid].fields.iter().map(|(_,t)|t.llvm().to_string()).collect();
-            let def = if types.is_empty() { format!("%class.{} = type {{ i8 }}",cid) } else { format!("%class.{} = type {{ {} }}",cid,types.join(", ")) };
-            self.module.type_defs.push(def);
+            self.ensure_layout(cid,&params)?;
         }
         let fields=self.module.classes[cid].fields.clone();
         let total: i64 = fields.iter().map(|(_,t)| field_size(*t)).sum::<i64>().max(1);
@@ -2106,8 +2119,14 @@ impl<'a> FunctionWriter<'a> {
                 }
                 let cid=match recv.ty {Type::Instance(k)=>k,_=>return Err(format!("استدعاء الطريقة '{}' مدعوم فقط لكائنات الأصناف في المترجم الأصلي",method))};
                 let cname=self.module.classes[cid].name.clone();
-                let key=format!("{}::{}",cname,method);
-                if !self.module.functions.contains_key(&key){return Err(format!("الطريقة '{}' غير معروفة في الصنف '{}'",method,cname));}
+                let mut key=format!("{}::{}",cname,method);
+                let mut probe=cid;
+                while !self.module.functions.contains_key(&key) {
+                    match self.module.classes[probe].parent {
+                        Some(p)=>{probe=p;key=format!("{}::{}",self.module.classes[probe].name,method);}
+                        None=>return Err(format!("الطريقة '{}' غير معروفة في الصنف '{}'",method,cname)),
+                    }
+                }
                 let mut values=Vec::new(); for a in args {values.push(self.generate_expr(a)?);}
                 let mut sig=vec![Type::Instance(cid)]; sig.extend(values.iter().map(|v|v.ty));
                 let (symbol,ret_ty)=self.module.specialize(&key,&sig)?;
@@ -2231,7 +2250,7 @@ impl<'a> FunctionWriter<'a> {
     }
 }
 
-struct ClassInfo { name:String, fields:Vec<(String,Type)>, layout_done:bool, ctor:Option<Function> }
+struct ClassInfo { name:String, fields:Vec<(String,Type)>, layout_done:bool, ctor:Option<Function>, parent:Option<usize> }
 struct Module { strings: Vec<(String,Vec<u8>)>, functions: HashMap<String, (usize, Function)>, specializations: HashMap<(String, Vec<Type>), (String, Type)>, emitted_functions: Vec<String>, needs_pow:bool, intrinsics:std::collections::HashSet<String>, classes: Vec<ClassInfo>, class_index: HashMap<String,usize>, type_defs: Vec<String>, module_aliases: std::collections::HashSet<String> }
 impl Module {
     fn new() -> Self { Self { strings: Vec::new(), functions: HashMap::new(), specializations: HashMap::new(), emitted_functions: Vec::new(), needs_pow: false, intrinsics: std::collections::HashSet::new(), classes: Vec::new(), class_index: HashMap::new(), type_defs: Vec::new(), module_aliases: std::collections::HashSet::new() } }
@@ -2258,8 +2277,11 @@ pub fn generate_llvm(stmts:&[Stmt])->Result<String,String>{
                 module.module_aliases.insert(name);
             }
             Stmt::Class(c)=>{
-                if c.parent.is_some(){return Err(format!("الوراثة بين الأصناف غير مدعومة بعد في المترجم الأصلي (الصنف '{}')",c.name));}
                 if module.class_index.contains_key(&c.name){return Err(format!("تعريف مكرر للصنف '{}'",c.name));}
+                let parent_id=match &c.parent {
+                    Some(p)=>Some(*module.class_index.get(p).ok_or_else(||format!("الصنف الأب '{}' غير معروف ويجب تعريفه قبل الصنف '{}'",p,c.name))?),
+                    None=>None,
+                };
                 let cid=module.classes.len();
                 let mut ctor=None;
                 for m in &c.methods {
@@ -2270,13 +2292,13 @@ pub fn generate_llvm(stmts:&[Stmt])->Result<String,String>{
                     module.functions.insert(key.clone(), (fn_names.len(), f));
                     fn_names.push(key);
                 }
-                module.classes.push(ClassInfo{name:c.name.clone(), fields:Vec::new(), layout_done:false, ctor});
+                module.classes.push(ClassInfo{name:c.name.clone(), fields:Vec::new(), layout_done:false, ctor, parent:parent_id});
                 module.class_index.insert(c.name.clone(), cid);
             }
             _ => main_stmts.push(stmt.clone()),
         }
     }
-    let main_fn = { let mut writer = FunctionWriter::new(&mut module, false); writer.statements(&main_stmts)?; if !writer.terminated { writer.instruction("call void @lisan_free_all()"); writer.instruction("ret i32 0"); } format!("define i32 @main() {{\n{}\n}}", writer.lines.join("\n")) }; for fn_name in &fn_names { if !module.specializations.keys().any(|(n, _)| n == fn_name) { let arity = module.functions[fn_name].1.params.len(); module.specialize(fn_name, &vec![Type::Number; arity])?; } }
+    let main_fn = { let mut writer = FunctionWriter::new(&mut module, false); writer.statements(&main_stmts)?; if !writer.terminated { writer.instruction("call void @lisan_free_all()"); writer.instruction("ret i32 0"); } format!("define i32 @main() {{\n{}\n}}", writer.lines.join("\n")) }; for fn_name in &fn_names { if fn_name.contains("::") { continue; } if !module.specializations.keys().any(|(n, _)| n == fn_name) { let arity = module.functions[fn_name].1.params.len(); module.specialize(fn_name, &vec![Type::Number; arity])?; } }
     let mut ir=String::from("; Native Lisan: source language compiled to LLVM IR, not interpreted\nsource_filename = \"lisan_native\"\n\n");
     ir.push_str("declare i32 @puts(ptr)\ndeclare i32 @printf(ptr, ...)\ndeclare i32 @snprintf(ptr, i64, ptr, ...)\ndeclare ptr @malloc(i64)\ndeclare void @free(ptr)\ndeclare ptr @strcpy(ptr, ptr)\ndeclare i32 @strncmp(ptr, ptr, i64)
 declare ptr @fopen(ptr, ptr)

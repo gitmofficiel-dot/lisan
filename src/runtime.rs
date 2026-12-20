@@ -172,9 +172,11 @@ impl fmt::Display for Value {
                 let borrowed = pairs.borrow();
                 for (i, (key, value)) in borrowed.iter().enumerate() {
                     if i > 0 { write!(f, "، ")?; }
-                    write!(f, "{:?}: ", key)?;
+                    // النص يُطبع كما هو بين علامتي اقتباس، بلا هروب: القارئ العربي
+                    // يجب أن يرى الحرف نفسه لا \u{64b}، والبرنامج المبني يفعل ذلك.
+                    write!(f, "'{}': ", key)?;
                     match value {
-                        Value::Text(text) => write!(f, "{:?}", text)?,
+                        Value::Text(text) => write!(f, "'{}'", text)?,
                         other => write!(f, "{}", other)?,
                     }
                 }

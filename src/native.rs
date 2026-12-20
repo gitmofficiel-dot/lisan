@@ -305,10 +305,10 @@ impl<'a> FunctionWriter<'a> {
                 self.instruction(format!("store i8 0, ptr {}",buf));
                 let open=self.module.intern_text("{");
                 let close=self.module.intern_text("}");
-                let comma=self.module.intern_text(",");
+                let comma=self.module.intern_text(", ");
                 let g=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr @{})",g,buf,open));
                 for (i,(fname,fty)) in fields.iter().enumerate() {
-                    let name_sym=self.module.intern_text(&format!("\"{}\":",fname));
+                    let name_sym=self.module.intern_text(&format!("\"{}\": ",fname));
                     let a=self.new_reg();self.instruction(format!("{} = call ptr @strcat(ptr {}, ptr @{})",a,buf,name_sym));
                     let gep=self.new_reg();self.instruction(format!("{} = getelementptr %class.{}, ptr {}, i32 0, i32 {}",gep,cid,value.operand,i));
                     let raw=self.new_reg();self.instruction(format!("{} = load {}, ptr {}",raw,fty.llvm(),gep));

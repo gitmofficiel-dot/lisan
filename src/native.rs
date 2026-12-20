@@ -599,7 +599,13 @@ impl<'a> FunctionWriter<'a> {
                     let boxed=match v.ty {
                         Type::Number=>{let b=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_num_new(double {})",b,v.operand));b},
                         Type::Text=>{let b=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_text_new(ptr {})",b,v.operand));b},
-                        _=>return Err("قيم القاموس المدعومة حاليًا أعداد ونصوص فقط في المترجم الأصلي".into()),
+                        Type::NumberList|Type::TextList=>{
+                            let tag=if v.ty==Type::NumberList {3} else {4};
+                            let slot=self.new_reg();self.entry_alloca(format!("{} = alloca {{ i64, ptr }}",slot));
+                            self.instruction(format!("store {{ i64, ptr }} {}, ptr {}",v.operand,slot));
+                            let b=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_list_new(ptr {}, i64 {})",b,slot,tag));b
+                        }
+                        _=>return Err("قيم القاموس المدعومة حاليًا أعداد ونصوص وقوائم فقط في المترجم الأصلي".into()),
                     };
                     let vslot=self.new_reg();self.instruction(format!("{} = getelementptr ptr, ptr {}, i64 {}",vslot,values,i));
                     self.instruction(format!("store ptr {}, ptr {}",boxed,vslot));
@@ -622,6 +628,37 @@ impl<'a> FunctionWriter<'a> {
                     self.reject_unless(found,"خطأ: المفتاح غير موجود في القاموس");
                     let value=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",value,slot));
                     return Ok(Value{ty:Type::Dynamic,operand:value});
+                }
+                if list.ty==Type::Dynamic {
+                    // قيمة ديناميكية: قد تكون قائمة أرقام أو نصوص مخزّنة في قاموس.
+                    let mut idx=self.generate_expr(index)?;
+                    if idx.ty==Type::Dynamic { let n=self.new_reg(); self.instruction(format!("{} = call double @lisan_value_as_num(ptr {})",n,idx.operand)); idx=Value{ty:Type::Number,operand:n}; }
+                    self.requires(&idx,Type::Number,"الفهرسة")?;
+                    let floor=self.new_reg();self.instruction(format!("{} = call double @llvm.floor.f64(double {})",floor,idx.operand));
+                    self.module.intrinsics.insert("floor".into());
+                    let is_int=self.new_reg();self.instruction(format!("{} = fcmp oeq double {}, {}",is_int,idx.operand,floor));
+                    let positive=self.new_reg();self.instruction(format!("{} = fcmp oge double {}, 0.0",positive,idx.operand));
+                    let tag=self.new_reg();self.instruction(format!("{} = load i64, ptr {}",tag,list.operand));
+                    let is_num=self.new_reg();self.instruction(format!("{} = icmp eq i64 {}, 3",is_num,tag));
+                    let is_txt=self.new_reg();self.instruction(format!("{} = icmp eq i64 {}, 4",is_txt,tag));
+                    let is_list=self.new_reg();self.instruction(format!("{} = or i1 {}, {}",is_list,is_num,is_txt));
+                    let len=self.new_reg();self.instruction(format!("{} = call i64 @lisan_value_as_list_len(ptr {})",len,list.operand));
+                    let data=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_as_list_data(ptr {})",data,list.operand));
+                    let lenf=self.new_reg();self.instruction(format!("{} = uitofp i64 {} to double",lenf,len));
+                    let in_range=self.new_reg();self.instruction(format!("{} = fcmp olt double {}, {}",in_range,idx.operand,lenf));
+                    let ok_a=self.new_reg();self.instruction(format!("{} = and i1 {}, {}",ok_a,is_int,positive));
+                    let ok_b=self.new_reg();self.instruction(format!("{} = and i1 {}, {}",ok_b,ok_a,in_range));
+                    let ok=self.new_reg();self.instruction(format!("{} = and i1 {}, {}",ok,ok_b,is_list));
+                    self.reject_unless(ok,"خطأ: الفهرسة تتطلب قائمة داخل القاموس وبفهرس صحيح");
+                    let pos=self.new_reg();self.instruction(format!("{} = fptoui double {} to i64",pos,idx.operand));
+                    let off=self.new_reg();self.instruction(format!("{} = mul i64 {}, 8",off,pos));
+                    let ptr2=self.new_reg();self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",ptr2,data,off));
+                    let as_num=self.new_reg();self.instruction(format!("{} = load double, ptr {}",as_num,ptr2));
+                    let as_txt=self.new_reg();self.instruction(format!("{} = load ptr, ptr {}",as_txt,ptr2));
+                    let box_n=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_num_new(double {})",box_n,as_num));
+                    let box_t=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_text_new(ptr {})",box_t,as_txt));
+                    let res=self.new_reg();self.instruction(format!("{} = select i1 {}, ptr {}, ptr {}",res,is_num,box_n,box_t));
+                    return Ok(Value{ty:Type::Dynamic,operand:res});
                 }
                 if list.ty!=Type::NumberList && list.ty!=Type::TextList {return Err(format!("الفهرسة تتطلب قائمة، لكن القيمة {}",list.ty.arabic()));}
                 let mut idx=self.generate_expr(index)?;
@@ -731,8 +768,6 @@ impl<'a> FunctionWriter<'a> {
                     return Ok(Value{ty:Type::Boolean,operand:reg});
                 }
                 let mut a=self.generate_expr(left)?;let mut b=self.generate_expr(right)?;
-                if a.ty==Type::Dynamic { let n=self.new_reg(); self.instruction(format!("{} = call double @lisan_value_as_num(ptr {})",n,a.operand)); a=Value{ty:Type::Number,operand:n}; }
-                if b.ty==Type::Dynamic { let n=self.new_reg(); self.instruction(format!("{} = call double @lisan_value_as_num(ptr {})",n,b.operand)); b=Value{ty:Type::Number,operand:n}; }
                 if matches!(op,Op::Add) && (a.ty==Type::Text||b.ty==Type::Text) {
                     let a=self.convert_to_text(a)?;let b=self.convert_to_text(b)?;
                     let size_a=self.new_reg();self.instruction(format!("{} = call i64 @strlen(ptr {})",size_a,a.operand));
@@ -744,6 +779,9 @@ impl<'a> FunctionWriter<'a> {
                     self.instruction(format!("call ptr @strcat(ptr {}, ptr {})",buf,b.operand));
                     return Ok(Value{ty:Type::Text,operand:buf});
                 }
+                // القيم المستخرجة من القاموس تُقرأ كنص عند دمج النصوص، وكتعداد في بقية العمليات.
+                if a.ty==Type::Dynamic { let n=self.new_reg(); self.instruction(format!("{} = call double @lisan_value_as_num(ptr {})",n,a.operand)); a=Value{ty:Type::Number,operand:n}; }
+                if b.ty==Type::Dynamic { let n=self.new_reg(); self.instruction(format!("{} = call double @lisan_value_as_num(ptr {})",n,b.operand)); b=Value{ty:Type::Number,operand:n}; }
                 if matches!(op,Op::Equal | Op::NotEqual) && a.ty==Type::Text && b.ty==Type::Text {
                     let cmp=self.new_reg();self.instruction(format!("{} = call i32 @strcmp(ptr {}, ptr {})",cmp,a.operand,b.operand));
                     let out=self.new_reg();let code=if matches!(op,Op::Equal){"eq"}else{"ne"};
@@ -2261,6 +2299,7 @@ declare i64 @fread(ptr, i64, i64, ptr)\ndeclare ptr @strcat(ptr, ptr)\ndeclare i
     ir.push_str("declare void @qsort(ptr, i64, i64, ptr)\ndefine internal i32 @lisan_cmp_double(ptr %a, ptr %b) {\nentry:\n  %x = load double, ptr %a\n  %y = load double, ptr %b\n  %lt = fcmp olt double %x, %y\n  %gt = fcmp ogt double %x, %y\n  %lo = select i1 %lt, i32 -1, i32 0\n  %r = select i1 %gt, i32 1, i32 %lo\n  ret i32 %r\n}\ndefine internal ptr @lisan_sorted_copy(ptr %data, i64 %len) {\nentry:\n  %bytes = mul i64 %len, 8\n  %buf = call ptr @lisan_alloc(i64 %bytes)\n  %n = icmp eq i64 %len, 0\n  br i1 %n, label %done, label %sort\nsort:\n  %cp = call ptr @memcpy(ptr %buf, ptr %data, i64 %bytes)\n  call void @qsort(ptr %buf, i64 %len, i64 8, ptr @lisan_cmp_double)\n  ret ptr %buf\ndone:\n  ret ptr %buf\n}\n");
     ir.push_str("define internal double @lisan_value_as_num(ptr %v) {\nentry:\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  %tag = load i64, ptr %tp\n  %isnum = icmp eq i64 %tag, 1\n  br i1 %isnum, label %ok, label %bad\nok:\n  %np = getelementptr %value, ptr %v, i32 0, i32 1\n  %n = load double, ptr %np\n  ret double %n\nbad:\n  call i32 @puts(ptr @.not_number_text)\n  call void @exit(i32 1)\n  unreachable\n}\n");
     ir.push_str("define internal ptr @lisan_value_as_text(ptr %v) {\nentry:\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  %tag = load i64, ptr %tp\n  %istext = icmp eq i64 %tag, 2\n  br i1 %istext, label %txt, label %num\ntxt:\n  %pp = getelementptr %value, ptr %v, i32 0, i32 2\n  %s = load ptr, ptr %pp\n  ret ptr %s\nnum:\n  %isnum = icmp eq i64 %tag, 1\n  br i1 %isnum, label %fmt, label %empty\nfmt:\n  %np = getelementptr %value, ptr %v, i32 0, i32 1\n  %n = load double, ptr %np\n  %buf = call ptr @lisan_alloc(i64 64)\n  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.number_text_format, double %n)\n  ret ptr %buf\nempty:\n  %e = call ptr @lisan_alloc(i64 1)\n  store i8 0, ptr %e\n  ret ptr %e\n}\n");
+    ir.push_str("define internal ptr @lisan_value_list_new(ptr %s, i64 %tag) {\nentry:\n  %v = call ptr @lisan_alloc(i64 24)\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  store i64 %tag, ptr %tp\n  %np = getelementptr %value, ptr %v, i32 0, i32 1\n  store double 0.0, ptr %np\n  %pp = getelementptr %value, ptr %v, i32 0, i32 2\n  store ptr %s, ptr %pp\n  ret ptr %v\n}\ndefine internal i64 @lisan_value_as_list_len(ptr %v) {\nentry:\n  %pp = getelementptr %value, ptr %v, i32 0, i32 2\n  %s = load ptr, ptr %pp\n  %lp = getelementptr { i64, ptr }, ptr %s, i32 0, i32 0\n  %len = load i64, ptr %lp\n  ret i64 %len\n}\ndefine internal ptr @lisan_value_as_list_data(ptr %v) {\nentry:\n  %pp = getelementptr %value, ptr %v, i32 0, i32 2\n  %s = load ptr, ptr %pp\n  %dp = getelementptr { i64, ptr }, ptr %s, i32 0, i32 1\n  %d = load ptr, ptr %dp\n  ret ptr %d\n}\n");
     ir.push_str("define internal ptr @lisan_value_display(ptr %v) {\nentry:\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  %tag = load i64, ptr %tp\n  %istext = icmp eq i64 %tag, 2\n  br i1 %istext, label %q, label %raw\nq:\n  %pp = getelementptr %value, ptr %v, i32 0, i32 2\n  %s = load ptr, ptr %pp\n  %len = call i64 @strlen(ptr %s)\n  %room = add i64 %len, 3\n  %buf = call ptr @lisan_alloc(i64 %room)\n  store i8 39, ptr %buf\n  %dst = getelementptr i8, ptr %buf, i64 1\n  %cp = call ptr @memcpy(ptr %dst, ptr %s, i64 %len)\n  %coff = add i64 %len, 1\n  %cp2 = getelementptr i8, ptr %buf, i64 %coff\n  store i8 39, ptr %cp2\n  %eoff = add i64 %len, 2\n  %ep = getelementptr i8, ptr %buf, i64 %eoff\n  store i8 0, ptr %ep\n  ret ptr %buf\nraw:\n  %t = call ptr @lisan_value_as_text(ptr %v)\n  ret ptr %t\n}\n");
     ir.push_str("define internal ptr @lisan_value_json(ptr %v) {\nentry:\n  %tp = getelementptr %value, ptr %v, i32 0, i32 0\n  %tag = load i64, ptr %tp\n  %istext = icmp eq i64 %tag, 2\n  br i1 %istext, label %txt, label %num\ntxt:\n  %pp = getelementptr %value, ptr %v, i32 0, i32 2\n  %s = load ptr, ptr %pp\n  %len = call i64 @strlen(ptr %s)\n  %room = add i64 %len, 3\n  %buf = call ptr @lisan_alloc(i64 %room)\n  store i8 34, ptr %buf\n  %dst = getelementptr i8, ptr %buf, i64 1\n  %copied = call ptr @memcpy(ptr %dst, ptr %s, i64 %len)\n  %closeoff = add i64 %len, 1\n  %closep = getelementptr i8, ptr %buf, i64 %closeoff\n  store i8 34, ptr %closep\n  %endoff = add i64 %len, 2\n  %endp = getelementptr i8, ptr %buf, i64 %endoff\n  store i8 0, ptr %endp\n  ret ptr %buf\nnum:\n  %isnum = icmp eq i64 %tag, 1\n  br i1 %isnum, label %fmt, label %nul\nfmt:\n  %np = getelementptr %value, ptr %v, i32 0, i32 1\n  %n = load double, ptr %np\n  %nbuf = call ptr @lisan_alloc(i64 64)\n  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %nbuf, i64 64, ptr @.number_text_format, double %n)\n  ret ptr %nbuf\nnul:\n  %nb = call ptr @lisan_alloc(i64 5)\n  store i8 110, ptr %nb\n  %n1 = getelementptr i8, ptr %nb, i64 1\n  store i8 117, ptr %n1\n  %n2 = getelementptr i8, ptr %nb, i64 2\n  store i8 108, ptr %n2\n  %n3 = getelementptr i8, ptr %nb, i64 3\n  store i8 108, ptr %n3\n  %n4 = getelementptr i8, ptr %nb, i64 4\n  store i8 0, ptr %n4\n  ret ptr %nb\n}\n");
     ir.push_str("define internal ptr @lisan_num_text(double %v) {\nentry:\n  %buf = call ptr @lisan_alloc(i64 64)\n  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.num_fmt15, double %v)\n  %r15 = call double @strtod(ptr %buf, ptr null)\n  %ok15 = fcmp oeq double %r15, %v\n  br i1 %ok15, label %done, label %try16\ntry16:\n  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.num_fmt16, double %v)\n  %r16 = call double @strtod(ptr %buf, ptr null)\n  %ok16 = fcmp oeq double %r16, %v\n  br i1 %ok16, label %done, label %try17\ntry17:\n  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 64, ptr @.num_fmt17, double %v)\n  br label %done\ndone:\n  ret ptr %buf\n}\n");

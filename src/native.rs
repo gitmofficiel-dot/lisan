@@ -2136,6 +2136,51 @@ impl<'a> FunctionWriter<'a> {
                 self.instruction(format!("{} = call {} @{}({})",reg,ret_ty.llvm(),symbol,operands.join(", ")));
                 Ok(Value{ty:ret_ty,operand:reg})
             }
+                Expr::FString(parts)=>{
+                    let mut segs:Vec<String>=Vec::new();
+                    for p in parts {
+                        let v=self.generate_expr(p)?;
+                        if v.ty==Type::Text { segs.push(v.operand); }
+                        else if v.ty==Type::Number {
+                            let r=self.new_reg();
+                            self.instruction(format!("{} = call ptr @lisan_num_text(double {})",r,v.operand));
+                            segs.push(r);
+                        } else { return Err("قيمة داخل نص غير مدعومة في المترجم الالي".into()); }
+                    }
+                    if segs.is_empty() {
+                        let sym=self.module.intern_text("");
+                        return Ok(Value{ty:Type::Text,operand:format!("@{}",sym)});
+                    }
+                    if segs.len()==1 { return Ok(Value{ty:Type::Text,operand:segs[0].clone()}); }
+                    let mut total=self.new_reg();
+                    self.instruction(format!("{} = add i64 0, 0",total));
+                    let mut lens:Vec<String>=Vec::new();
+                    for s in segs.iter() {
+                        let l=self.new_reg();
+                        self.instruction(format!("{} = call i64 @strlen(ptr {})",l,s));
+                        let n=self.new_reg();
+                        self.instruction(format!("{} = add i64 {}, {}",n,total,l));
+                        total=n; lens.push(l);
+                    }
+                    let room=self.new_reg();
+                    self.instruction(format!("{} = add i64 {}, 1",room,total));
+                    let buf=self.new_reg();
+                    self.instruction(format!("{} = call ptr @lisan_alloc(i64 {})",buf,room));
+                    let mut off=self.new_reg();
+                    self.instruction(format!("{} = add i64 0, 0",off));
+                    for i in 0..segs.len() {
+                        let dst=self.new_reg();
+                        self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",dst,buf,off));
+                        self.instruction(format!("call ptr @memcpy(ptr {}, ptr {}, i64 {})",dst,segs[i],lens[i]));
+                        let n=self.new_reg();
+                        self.instruction(format!("{} = add i64 {}, {}",n,off,lens[i]));
+                        off=n;
+                    }
+                    let z=self.new_reg();
+                    self.instruction(format!("{} = getelementptr i8, ptr {}, i64 {}",z,buf,off));
+                    self.instruction(format!("store i8 0, ptr {}",z));
+                    Ok(Value{ty:Type::Text,operand:buf})
+                }
             _=>Err("هذه البنية لم تُنفّذ بعد في المترجم الأصلي (القواميس أو القيم الفارغة)".into())
         }
     }

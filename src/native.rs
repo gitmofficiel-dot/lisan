@@ -833,6 +833,12 @@ impl<'a> FunctionWriter<'a> {
                     if !self.module.functions.contains_key(name.as_str()) { return self.instantiate(cid,args); }
                 }
                 match name.as_str() {
+"\u{623}\u{64a}\u{642}\u{648}\u{646}\u{629}"|"\u{627}\u{64a}\u{642}\u{648}\u{646}\u{629}" if args.len()==1 && matches!(args[0], Expr::Text(_))=>{
+let icon_name=match &args[0] { Expr::Text(s)=>s.clone(), _=>unreachable!() };
+let svg=crate::ui::get_icon_svg(&icon_name,24,"currentColor");
+let sym=self.module.intern_text(&svg);
+return Ok(Value{ty:Type::Text,operand:format!("@{}",sym)});
+}
                     "طول" if args.len()==1=>{
                         let v=self.generate_expr(&args[0])?;
                         if v.ty==Type::Map {

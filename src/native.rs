@@ -36,6 +36,8 @@ fn infer_field_type(expr:&Expr, params:&HashMap<String,Type>)->Result<Type,Strin
             if items.is_empty(){return Ok(Type::NumberList);}
             match infer_field_type(&items[0],params)? { Type::Number=>Ok(Type::NumberList), Type::Text=>Ok(Type::TextList), _=>Err("نوع قائمة الحقل غير مدعوم".into()) }
         }
+        Expr::Map(_)=>Ok(Type::Map),
+        Expr::Unary(_,inner)=>infer_field_type(inner,params),
         _=>Err("لا يمكن استنتاج نوع الحقل في المترجم الأصلي".into()),
     }
 }

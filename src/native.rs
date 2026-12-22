@@ -554,12 +554,23 @@ impl<'a> FunctionWriter<'a> {
         Ok(())
     }
     fn instantiate(&mut self, cid:usize, args:&[Expr]) -> Result<Value,String> {
-        let mut values=Vec::new(); for a in args {values.push(self.generate_expr(a)?);}
+        let mut args: Vec<Expr> = args.to_vec();
+        if let Some(c)=self.module.classes[cid].ctor.clone() {
+            let want=c.params.len().saturating_sub(1);
+            while args.len()<want {
+                let idx=args.len();
+                match c.defaults.get(idx).and_then(|d| d.clone()) {
+                    Some(d)=>args.push(d),
+                    None=>break,
+                }
+            }
+        }
+        let mut values=Vec::new(); for a in &args {values.push(self.generate_expr(a)?);}
         let arg_types: Vec<Type> = values.iter().map(|v|v.ty).collect();
         let cname=self.module.classes[cid].name.clone();
         {
             let ctor=self.module.classes[cid].ctor.clone().ok_or_else(||format!("الصنف '{}' لا يحتوي على دالة 'بناء'",cname))?;
-            if ctor.params.len()-1 != arg_types.len() {return Err(format!("دالة بناء الصنف '{}' تتوقع {} معاملات",cname,ctor.params.len()-1));}
+            if ctor.params.len()-1 != arg_types.len() {return Err(format!("دالة بناء الصنف '{}' تتوقع {} معاملات", cname, ctor.params.len()-1));}
             let mut params: HashMap<String,Type>=HashMap::new();
             for (i,pname) in ctor.params.iter().enumerate() { if i>0 { params.insert(pname.clone(), arg_types[i-1]); } }
             self.ensure_layout(cid,&params)?;

@@ -121,7 +121,7 @@ impl<'a> FunctionWriter<'a> {
                 self.instruction(format!("{} = call ptr @lisan_value_as_text(ptr {})",reg,value.operand));
                 Ok(Value{ty:Type::Text,operand:reg})
             }
-            Type::Map => Err("لا يمكن دمج قاموس مع نص مباشرة في المترجم الأصلي".into()),
+            Type::Map => self.map_to_text(&value),
         }
     }
     fn reject_unless(&mut self, condition:String, message:&str) {
@@ -815,7 +815,13 @@ impl<'a> FunctionWriter<'a> {
                     self.instruction(format!("{} = icmp {} i32 {}, 0",out,code,cmp));
                     return Ok(Value{ty:Type::Boolean,operand:out});
                 }
-                if a.ty!=b.ty {return Err("لا يجوز خلط الأنواع في العملية الثنائية".into());}
+                if matches!(op,Op::In|Op::NotIn) && a.ty==Type::Text && b.ty==Type::Map {
+                    let (_slot,found)=self.map_lookup(&b,&a)?;
+                    if matches!(op,Op::In) { return Ok(Value{ty:Type::Boolean,operand:found}); }
+                    let neg=self.new_reg(); self.instruction(format!("{} = xor i1 {}, true", neg, found));
+                    return Ok(Value{ty:Type::Boolean,operand:neg});
+                }
+                if a.ty!=b.ty {return Err("لا يجوز خلط الأنواع في العملية الثنائية".into())}
                 let (cmd,out_ty) = match op {
                     Op::Add if a.ty==Type::Number => ("fadd",Type::Number),
                     Op::Subtract if a.ty==Type::Number => ("fsub",Type::Number),

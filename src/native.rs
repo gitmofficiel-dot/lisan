@@ -513,6 +513,7 @@ impl<'a> FunctionWriter<'a> {
     fn box_value(&mut self, v:&Value) -> Result<String,String> {
         match v.ty {
             Type::Number=>{let b=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_num_new(double {})",b,v.operand));Ok(b)},
+            Type::Boolean=>{let d=self.new_reg();self.instruction(format!("{} = uitofp i1 {} to double",d,v.operand));let b=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_num_new(double {})",b,d));Ok(b)},
             Type::Text=>{let b=self.new_reg();self.instruction(format!("{} = call ptr @lisan_value_text_new(ptr {})",b,v.operand));Ok(b)},
             _=>Err("قيم القاموس المدعومة حاليًا أعداد ونصوص فقط في المترجم الأصلي".into()),
         }
